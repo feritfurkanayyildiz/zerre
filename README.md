@@ -2,6 +2,8 @@
 
 **Touch a dot on the screen. Go all the way down to the transistor that lit it.**
 
+### [▶ Try it in your browser](https://zerre.feritfurkanayyildiz.workers.dev/)
+
 ![From a dot of the snake down to its transistors](docs/fall.webp)
 
 Zerre is a small, colourful computer that lives in one HTML file. You can play on it, draw on it and write programs for
@@ -16,9 +18,11 @@ Turkish.
 
 ## Try it
 
-Open [`dist/zerre.html`](dist/zerre.html), press **Download raw file** at the top right, and open the file in your
-browser. That is all: one file of 1.4 MB, nothing to install, no server. It works offline, and the page forbids itself
-to contact anyone.
+Open **[zerre.feritfurkanayyildiz.workers.dev](https://zerre.feritfurkanayyildiz.workers.dev/)**. There is nothing to install and no account.
+
+You can also keep it: open [`dist/zerre.html`](dist/zerre.html), press **Download raw file** at the top right, and open
+the file in your browser. That one file of 1.4 MB is everything. It works offline, and the page forbids itself to contact
+anyone.
 
 Press **Show me** for a short tour, or start with one of the three big buttons.
 
@@ -63,9 +67,10 @@ You can drag the chip, zoom into it and touch any wire to see which line of the 
 One wire of the chip gets stuck. A copy of the running computer goes on with the damaged chip, next to the healthy one,
 and both receive the same keys. What happens is not scripted: the circuit decides.
 
-There are twelve cuts worth seeing, among them *Storm* (the picture above), *Scattered snake* and *Lying clock*. You can
-also cut at random or choose a wire on the chip. Of 240 random cuts, 105 left no trace in a second of play. A link such
-as `zerre.html#boz=11364.1` opens the page with that wire already cut.
+There are twelve cuts worth seeing, among them [Storm](https://zerre.feritfurkanayyildiz.workers.dev/#boz=11364.1) (the picture above),
+[Scattered snake](https://zerre.feritfurkanayyildiz.workers.dev/#boz=5888.1) and [Lying clock](https://zerre.feritfurkanayyildiz.workers.dev/#boz=9615.0). You can
+also cut at random or choose a wire on the chip. Of 240 random cuts, 105 left no trace in a second of play. Every cut has
+a link of its own: `#boz=11364.1` in the address opens the page with that wire already cut.
 
 ## The computer itself
 
