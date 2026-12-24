@@ -1,0 +1,278 @@
+// Yılan: the snake. Every important change says in plain words what happened.
+use app
+const COLS = 24
+const ROWS = 18
+const CELL = 8
+const TOP = 16
+const W = 192
+const H = 160
+enum Dir { up, down, left, right }
+struct Game {
+  body: [432]i16, head: i32, len: i32, dir: Dir, next: Dir, grow: i32,
+  apple: i32, hue: i32, score: i32, best: i32, speed: i32, over: bool, moved: i32, alone: bool
+}
+var g: Game
+var pixels: [30720]u8
+var filled: [432]u8
+
+fn cell_x(c: i32) -> i32 { return c % COLS * CELL }
+fn cell_y(c: i32) -> i32 { return c / COLS * CELL + TOP }
+
+//? tr: Yeni oyun başladı
+//? en: A new game began
+fn new_game() {
+  let best = g.best
+  g.best = best
+  g.len = 0
+  g.head = 0
+  g.grow = 4
+  g.score = 0
+  g.speed = 9
+  g.over = false
+  g.dir = Dir.right
+  g.next = Dir.right
+  set(&filled[0], 0, filled.len)
+  for c in 0..COLS * ROWS { ground(c) }
+  add_head(9 * COLS + 6)
+  place_apple()
+  score_line()
+  show_all()
+}
+fn ground(c: i32) {
+  //? tr: Burada yılan yok, çimen görünüyor
+  //? en: There is no snake here, only grass
+  let shade = 4 + (c % COLS + c / COLS & 1)
+  fill(&win, cell_x(c), cell_y(c), CELL, CELL, GREEN + shade)
+  show(cell_x(c), cell_y(c), CELL, CELL)
+}
+fn place_apple() {
+  var c = rand(COLS * ROWS)
+  while filled[c] != 0 { c = rand(COLS * ROWS) }
+  let x = c % COLS
+  let y = c / COLS
+  //? tr: Yeni elma {x}. sütun, {y}. satıra kondu
+  //? en: A new apple was placed at column {x}, row {y}
+  g.apple = c
+  draw_apple()
+}
+fn draw_apple() {
+  let x = cell_x(g.apple)
+  let y = cell_y(g.apple)
+  //? tr: Elma çizildi
+  //? en: The apple was drawn
+  disc(&win, x + 4, y + 4, 3, RED + 9)
+  dot(&win, x + 3, y + 3, RED + 13)
+  fill(&win, x + 4, y, 1, 2, GREEN + 10)
+  show(x, y, CELL, CELL)
+}
+fn segment(c: i32, n: i32, face: bool) {
+  let x = cell_x(c)
+  let y = cell_y(c)
+  //? tr: Yılanın {n}. parçası çizildi
+  //? en: Segment {n} of the snake was drawn
+  let c0 = YELLOW + 9 + (n & 3)
+  box(&win, x, y, CELL, CELL, c0)
+  if face {
+    fill(&win, x, y, CELL, CELL, ORANGE + 10)
+    var ex = 2
+    if g.dir == Dir.right { ex = 4 }
+    fill(&win, x + ex, y + 2, 2, 2, BLACK)
+    fill(&win, x + ex, y + 5, 2, 2, BLACK)
+  }
+  show(x, y, CELL, CELL)
+}
+fn add_head(c: i32) {
+  if g.len > 0 { segment(g.body[g.head] as i32, g.moved, false) }
+  g.head = (g.head + 1) % (COLS * ROWS)
+  g.body[g.head] = c as i16
+  g.len += 1
+  g.moved += 1
+  filled[c] = 1
+  segment(c, g.moved, true)
+}
+fn drop_tail() {
+  let t = (g.head - g.len + 1 + COLS * ROWS) % (COLS * ROWS)
+  let c = g.body[t] as i32
+  filled[c] = 0
+  g.len -= 1
+  //? tr: Yılan ilerledi, kuyruğu bu kareden çıktı
+  //? en: The snake moved on and its tail left this square
+  ground(c)
+}
+// While nobody plays, the snake looks for the apple on its own.
+fn free(c: i32, d: Dir) -> bool {
+  var x = c % COLS
+  var y = c / COLS
+  match d {
+    Dir.up => y -= 1
+    Dir.down => y += 1
+    Dir.left => x -= 1
+    Dir.right => x += 1
+  }
+  return x >= 0 && y >= 0 && x < COLS && y < ROWS && filled[y * COLS + x] == 0
+}
+fn dir_of(k: i32) -> Dir {
+  if k == 0 { return Dir.up }
+  if k == 1 { return Dir.down }
+  if k == 2 { return Dir.left }
+  return Dir.right
+}
+var seen: [432]u8
+var queue: [432]i16
+// How many squares can be reached from here. Stops counting when there is enough room for the whole snake.
+fn room(from: i32) -> i32 {
+  let enough = min(g.len + 4, COLS * ROWS)
+  copy(&seen[0], &filled[0], seen.len)
+  seen[from] = 1
+  queue[0] = from as i16
+  var n = 1
+  var i = 0
+  while i < n && n < enough {
+    let c = queue[i] as i32
+    let x = c % COLS
+    i += 1
+    for k in 0..4 {
+      let to = c + [-COLS, COLS, -1, 1][k]
+      if to < 0 || to >= COLS * ROWS || k == 2 && x == 0 || k == 3 && x == COLS - 1 || seen[to] != 0 { continue }
+      seen[to] = 1
+      queue[n] = to as i16
+      n += 1
+    }
+  }
+  return min(n, enough)
+}
+fn steer() {
+  let c = g.body[g.head] as i32
+  var want = g.dir
+  var best = -1
+  for k in 0..4 {
+    let d = dir_of(k)
+    if !free(c, d) { continue }
+    let to = c + [-COLS, COLS, -1, 1][k]
+    let far = abs(g.apple % COLS - to % COLS) + abs(g.apple / COLS - to / COLS)
+    let good = room(to) * 64 - far
+    if good > best {
+      best = good
+      want = d
+    }
+  }
+  if want != g.dir {
+    //? tr: Kimse tuşa basmıyordu, yılan elmaya doğru kendisi döndü
+    //? en: Nobody was pressing a key, so the snake turned towards the apple by itself
+    g.next = want
+  }
+}
+fn step() {
+  if g.alone { steer() }
+  g.dir = g.next
+  let c = g.body[g.head] as i32
+  var x = c % COLS
+  var y = c / COLS
+  match g.dir {
+    Dir.up => y -= 1
+    Dir.down => y += 1
+    Dir.left => x -= 1
+    Dir.right => x += 1
+  }
+  if x < 0 || y < 0 || x >= COLS || y >= ROWS || filled[y * COLS + x] != 0 && !is_tail(y * COLS + x) {
+    end_game()
+    return
+  }
+  let to = y * COLS + x
+  if to == g.apple {
+    //? tr: Yılan elmayı yedi, puan {g.score} oldu
+    //? en: The snake ate the apple; the score became {g.score}
+    g.score += 1
+    g.grow += 3
+    if g.score > g.best { g.best = g.score }
+    if g.speed > 4 && g.score % 4 == 0 { g.speed -= 1 }
+    tone(0, 660 + g.score % 8 * 60, 0, 10)
+  } else {
+    tone(0, 0, 0, 0)
+  }
+  if g.grow > 0 { g.grow -= 1 } else { drop_tail() }
+  add_head(to)
+  if to == g.apple {
+    place_apple()
+    score_line()
+  }
+}
+fn is_tail(c: i32) -> bool {
+  let t = (g.head - g.len + 1 + COLS * ROWS) % (COLS * ROWS)
+  return g.grow == 0 && g.body[t] as i32 == c
+}
+fn end_game() {
+  //? tr: Yılan çarptı, oyun {g.score} puanla bitti
+  //? en: The snake crashed; the game ended with {g.score} points
+  g.over = true
+  tone(0, 110, 3, 12)
+  box(&win, 26, 60, 140, 44, INDIGO + 4)
+  text_mid(&win, 26, 68, 140, "Çarptın!", RED + 13)
+  text_mid(&win, 26, 84, 140, "Boşluk: yeni oyun", WHITE)
+  show(26, 60, 140, 44)
+}
+//? tr: Puan satırı çizildi: {g.score} elma
+//? en: The score line was drawn: {g.score} apples
+fn score_line() {
+  fill(&win, 0, 0, W, TOP, TEAL + 3)
+  var t = Text{ b: [0; 160], n: 0 }
+  put(&t, "Elma ")
+  put_num(&t, g.score)
+  text(&win, 6, 2, view(&t), WHITE)
+  t.n = 0
+  put(&t, "En iyi ")
+  put_num(&t, g.best)
+  text(&win, W - 6 - t.n * LETTER_W, 2, view(&t), YELLOW + 13)
+  show(0, 0, W, TOP)
+}
+fn turn(k: i32) {
+  let old = g.dir
+  if k >= K_UP && k <= K_RIGHT { g.alone = false }
+  if k == K_UP && old != Dir.down {
+    //? tr: Yılan yukarı dönecek
+    //? en: The snake will turn up
+    g.next = Dir.up
+  }
+  if k == K_DOWN && old != Dir.up {
+    //? tr: Yılan aşağı dönecek
+    //? en: The snake will turn down
+    g.next = Dir.down
+  }
+  if k == K_LEFT && old != Dir.right {
+    //? tr: Yılan sola dönecek
+    //? en: The snake will turn left
+    g.next = Dir.left
+  }
+  if k == K_RIGHT && old != Dir.left {
+    //? tr: Yılan sağa dönecek
+    //? en: The snake will turn right
+    g.next = Dir.right
+  }
+}
+fn main() {
+  open_window("Yılan", W, H, pixels)
+  seed(ticks() as u32)
+  g.alone = true
+  new_game()
+  var e: Event
+  var due = frame_no() + g.speed
+  while true {
+    if g.over && !g.alone { wait(&e, -1) } else { wait(&e, max(due - frame_no(), 0)) }
+    if e.kind == Ev.key {
+      if g.over && e.key & 255 == ' ' as i32 {
+        new_game()
+        due = frame_no() + g.speed
+      } else { turn(e.key & 255) }
+    }
+    if frame_no() - due >= 0 {
+      if !g.over {
+        step()
+        due += g.speed
+        if g.over { due += 100 }
+      } else if g.alone {
+        new_game()
+        due = frame_no() + g.speed
+      }
+    }
+  }
+}

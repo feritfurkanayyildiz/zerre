@@ -1,0 +1,23 @@
+// Bu programı değiştir, sonra Çalıştır düğmesine bas.
+use app
+const W = 200
+const H = 120
+var pixels: [24000]u8
+
+fn main() {
+  open_window("Deneme", W, H, pixels)
+  var e: Event
+  var t = 0
+  while true {
+    for y in 0..H {
+      for x in 0..W {
+        let d = abs(x % 40 - 20) + abs(y % 40 - 20)
+        let hue = (d + t) / 6 % 15 + 1
+        pixels[y * W + x] = (hue * 16 + 9) as u8
+      }
+    }
+    show_all()
+    t += 1
+    wait(&e, 2)
+  }
+}

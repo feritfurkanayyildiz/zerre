@@ -1,0 +1,374 @@
+// Dehliz: a maze seen from inside. Every column of the picture is one ray that was followed to a wall.
+use app
+use turn
+const VW = 240
+const VH = 144
+const COLS = 120
+const ONE = 65536
+const SIZE = 15
+var pixels: [34560]u8
+var cells: [225]u8
+var tex: [4096]u8
+var dark: [2048]u8
+var depth: [COLS]i32
+var beads: [6]Bead
+struct Bead { x: i32, y: i32, here: bool }
+struct Player { x: i32, y: i32, a: i32, left: bool, right: bool, ahead: bool, back: bool, found: i32, level: i32, won: bool }
+var me: Player
+
+fn at(x: i32, y: i32) -> i32 {
+  if x < 0 || y < 0 || x >= SIZE || y >= SIZE { return 1 }
+  return cells[y * SIZE + x] as i32
+}
+// Cuts a maze: walk at random to rooms nobody has visited, step back when stuck.
+fn dig() {
+  set(&cells[0], 1, cells.len)
+  var path: [64]i32
+  var n = 1
+  path[0] = SIZE + 1
+  cells[SIZE + 1] = 0
+  while n > 0 {
+    let c = path[n - 1]
+    let from = rand(4)
+    var went = false
+    for k in 0..4 {
+      if !went {
+        var dx = 0
+        var dy = 0
+        match (from + k) & 3 {
+          0 => dx = 1
+          1 => dx = -1
+          2 => dy = 1
+          else => dy = -1
+        }
+        let x = c % SIZE + 2 * dx
+        let y = c / SIZE + 2 * dy
+        if x > 0 && y > 0 && x < SIZE && y < SIZE && cells[y * SIZE + x] == 1 {
+          cells[y * SIZE + x] = 0
+          cells[(y - dy) * SIZE + x - dx] = 0
+          path[n] = y * SIZE + x
+          n += 1
+          went = true
+        }
+      }
+    }
+    if !went { n -= 1 }
+  }
+  // a few extra openings make loops
+  for k in 0..12 {
+    let x = 1 + rand(SIZE - 2)
+    let y = 1 + rand(SIZE - 2)
+    if (x + y & 1) == 1 { cells[y * SIZE + x] = 0 }
+  }
+  for i in 0..cells.len {
+    if cells[i] != 0 { cells[i] = (1 + rand(3)) as u8 }
+  }
+  cells[(SIZE - 2) * SIZE + SIZE - 1] = 4
+}
+fn weave() {
+  for t in 0..4 {
+    for x in 0..32 {
+      for y in 0..32 {
+        let d = abs(x % 16 - 8) + abs(y % 16 - 8)
+        let big = abs(x - 16) + abs(y - 16)
+        var c = 0
+        match t {
+          0 => {
+            c = RED + 6
+            if d < 7 { c = AMBER + 9 }
+            if d < 4 { c = TEAL + 7 }
+            if d < 2 { c = YELLOW + 12 }
+          }
+          1 => {
+            c = INDIGO + 7
+            if big < 15 { c = SKY + 9 }
+            if big < 11 { c = INDIGO + 6 }
+            if big < 7 { c = PINK + 9 }
+            if big < 3 { c = YELLOW + 12 }
+          }
+          2 => {
+            c = TEAL + 6
+            if (x + y & 7) < 3 { c = GREEN + 8 }
+            if (x - y & 7) < 2 { c = AMBER + 9 }
+          }
+          else => {
+            c = BROWN + 7
+            if x % 8 == 0 { c = BROWN + 4 }
+            if x < 2 || y < 2 || x > 29 { c = YELLOW + 9 }
+            if abs(x - 25) + abs(y - 17) < 3 { c = YELLOW + 13 }
+          }
+        }
+        if y < 2 || y > 29 { c = (c & 0xf0) + 4 }
+        tex[t * 1024 + x * 32 + y] = c as u8
+      }
+    }
+  }
+  for l in 0..8 {
+    for c in 0..256 {
+      dark[l * 256 + c] = ((c & 0xf0) + max((c & 15) * (10 - l) / 10, 1)) as u8
+    }
+  }
+}
+fn new_maze() {
+  dig()
+  me.x = ONE + ONE / 2
+  me.y = ONE + ONE / 2
+  me.a = 128
+  me.found = 0
+  me.won = false
+  for i in 0..beads.len {
+    var x = 0
+    var y = 0
+    while at(x, y) != 0 || x + y < 4 {
+      x = 1 + rand(SIZE - 2)
+      y = 1 + rand(SIZE - 2)
+    }
+    beads[i] = Bead{ x: x * ONE + ONE / 2, y: y * ONE + ONE / 2, here: true }
+  }
+}
+// Fixed-point product: 16.16 times 2.14.
+fn times(a: i32, b: i32) -> i32 { return (a >> 6) * (b >> 2) >> 6 }
+
+fn render() {
+  let dx = cos(me.a)
+  let dy = sin(me.a)
+  for col in 0..COLS {
+    let cam = (col * 2 - COLS) * 10800 / COLS
+    var rx = dx - (dy * cam >> 14)
+    var ry = dy + (dx * cam >> 14)
+    if abs(rx) < 64 { rx = 64 }
+    if abs(ry) < 64 { ry = 64 }
+    let step_x = 0x40000000 / abs(rx)
+    let step_y = 0x40000000 / abs(ry)
+    var cx = me.x >> 16
+    var cy = me.y >> 16
+    let fx = me.x & 0xffff
+    let fy = me.y & 0xffff
+    var sx = 1
+    var sy = 1
+    var far_x = (ONE - fx >> 6) * (step_x >> 6) >> 4
+    var far_y = (ONE - fy >> 6) * (step_y >> 6) >> 4
+    if rx < 0 {
+      sx = -1
+      far_x = (fx >> 6) * (step_x >> 6) >> 4
+    }
+    if ry < 0 {
+      sy = -1
+      far_y = (fy >> 6) * (step_y >> 6) >> 4
+    }
+    var side = 0
+    var wall = 0
+    while wall == 0 {
+      if far_x < far_y {
+        far_x += step_x
+        cx += sx
+        side = 0
+      } else {
+        far_y += step_y
+        cy += sy
+        side = 1
+      }
+      wall = at(cx, cy)
+    }
+    var d = 0
+    var hit = 0
+    if side == 0 {
+      d = far_x - step_x
+      hit = me.y + times(d, ry)
+    } else {
+      d = far_y - step_y
+      hit = me.x + times(d, rx)
+    }
+    d = max(d, 4096)
+    depth[col] = d
+    //? tr: {col}. ışın {d}/65536 kare uzakta bir duvara çarptı
+    //? en: Ray {col} hit a wall {d}/65536 of a cell away
+    draw_column(col, d, &tex[(wall - 1) * 1024 + (hit >> 11 & 31) * 32], side)
+  }
+}
+//? tr: {col}. sütun çizildi: tavan, duvar, zemin
+//? en: Column {col} was drawn: ceiling, wall, floor
+fn draw_column(col: i32, d: i32, t: *u8, side: i32) {
+  let tall = (VH * ONE) / (d >> 1) * 2 / 4
+  let high = min(tall, VH)
+  let shades = &dark[clamp((d >> 15) + side, 0, 7) * 256]
+  var y = (VH - high) / 2
+  var p = &pixels[col * 2] as *u8
+  // ceiling, wall, floor
+  for k in 0..y {
+    *(p as *u16) = ((INDIGO + 5 - k / 16) * 257) as u16
+    p += VW
+  }
+  let step = 32 * ONE / max(tall, 1)
+  var v = (tall - high) / 2 * step
+  for k in 0..high {
+    *(p as *u16) = (shades[t[v >> 16 & 31]] as i32 * 257) as u16
+    v += step
+    p += VW
+  }
+  y = VH - y - high
+  for k in 0..y {
+    *(p as *u16) = ((BROWN + 1 + (VH / 2 - y + k) / 12) * 257) as u16
+    p += VW
+  }
+}
+// The blue glass bead that keeps bad luck away.
+fn draw_beads() {
+  let dx = cos(me.a)
+  let dy = sin(me.a)
+  for i in 0..beads.len {
+    if beads[i].here {
+      let ox = beads[i].x - me.x
+      let oy = beads[i].y - me.y
+      let front = times(ox, dx) + times(oy, dy)
+      let across = times(oy, dx) - times(ox, dy)
+      if front > 12000 {
+        let col = COLS / 2 + (across >> 4) * 91 / (front >> 4)
+        let r = 14 * ONE / front
+        let cy = VH / 2 + 8 * ONE / front
+        for c in max(col - r / 2, 0)..min(col + r / 2 + 1, COLS) {
+          if depth[c] > front {
+            //? tr: {i}. nazar boncuğu bu sütunda duvarın önünde kaldığı için çizildi
+            //? en: Bead {i} was drawn because it is in front of the wall in this column
+            slice(c, (c - col) * 2, r, cy)
+          }
+        }
+      }
+    }
+  }
+}
+fn slice(col: i32, x: i32, r: i32, cy: i32) {
+  let full = r * r + 1
+  for y in max(cy - r, 0)..min(cy + r + 1, VH) {
+    let q = (x * x + (y - cy) * (y - cy)) * 64 / full
+    if q <= 64 {
+      var c = BLUE + 8
+      if q < 34 { c = WHITE }
+      if q < 18 { c = SKY + 10 }
+      if q < 6 { c = BLACK + 1 }
+      *(&pixels[y * VW + col * 2] as *u16) = (c * 257) as u16
+    }
+  }
+}
+//? tr: Küçük harita çizildi
+//? en: The small map was drawn
+fn map() {
+  for y in 0..SIZE {
+    for x in 0..SIZE {
+      if at(x, y) != 0 { fill(&win, VW - 50 + x * 3, 5 + y * 3, 3, 3, TEAL + 5) }
+    }
+  }
+  for i in 0..beads.len {
+    if beads[i].here { fill(&win, VW - 50 + (beads[i].x >> 16) * 3, 5 + (beads[i].y >> 16) * 3, 2, 2, SKY + 11) }
+  }
+  let x = VW - 50 + me.x * 3 / ONE
+  let y = 5 + me.y * 3 / ONE
+  fill(&win, x - 1, y - 1, 3, 3, YELLOW + 14)
+  dot(&win, x + cos(me.a) * 3 / 16384, y + sin(me.a) * 3 / 16384, RED + 10)
+  var t = Text{ b: [0; 160], n: 0 }
+  put(&t, "Boncuk ")
+  put_num(&t, me.found)
+  put(&t, "/")
+  put_num(&t, beads.len)
+  text(&win, 7, 5, view(&t), BLACK)
+  text(&win, 6, 4, view(&t), YELLOW + 14)
+}
+fn free_at(x: i32, y: i32) -> bool {
+  let r = 13000
+  return at(x - r >> 16, y - r >> 16) == 0 && at(x + r >> 16, y - r >> 16) == 0 && at(x - r >> 16, y + r >> 16) == 0 && at(x + r >> 16, y + r >> 16) == 0
+}
+fn walk(n: i32) {
+  if me.left {
+    //? tr: Sol tuşu basılı, bakışın sola döndü
+    //? en: The left key is held, so you turned left
+    me.a -= 9 * n
+  }
+  if me.right {
+    //? tr: Sağ tuşu basılı, bakışın sağa döndü
+    //? en: The right key is held, so you turned right
+    me.a += 9 * n
+  }
+  var speed = 0
+  if me.ahead { speed = 2400 * n }
+  if me.back { speed = -1800 * n }
+  if speed != 0 {
+    let nx = me.x + times(speed, cos(me.a))
+    let ny = me.y + times(speed, sin(me.a))
+    if free_at(nx, me.y) {
+      //? tr: İleri ya da geri yürüdün
+      //? en: You walked forwards or backwards
+      me.x = nx
+    }
+    if free_at(me.x, ny) {
+      //? tr: İleri ya da geri yürüdün
+      //? en: You walked forwards or backwards
+      me.y = ny
+    }
+  }
+  for i in 0..beads.len {
+    if beads[i].here && abs(beads[i].x - me.x) < 26000 && abs(beads[i].y - me.y) < 26000 {
+      //? tr: {i}. nazar boncuğunu aldın
+      //? en: You picked up bead {i}
+      beads[i].here = false
+      me.found += 1
+      ring = 14
+      if me.found == beads.len {
+        //? tr: Son boncuk alındı, çıkış kapısı açıldı
+        //? en: The last bead was taken and the exit opened
+        cells[(SIZE - 2) * SIZE + SIZE - 1] = 0
+      }
+    }
+  }
+  if me.x >> 16 >= SIZE - 1 { me.won = true }
+}
+var ring: i32 = 0
+fn sounds() {
+  if ring > 0 {
+    ring -= 1
+    tone(1, 1320 - ring * 40, 0, ring)
+  }
+}
+//? tr: Dehliz penceresi çizildi
+//? en: The Dehliz window was drawn
+fn main() {
+  open_window("Dehliz", VW, VH, pixels)
+  weave()
+  seed(ticks() as u32)
+  new_maze()
+  var last = frame_no()
+  var e: Event
+  while true {
+    render()
+    draw_beads()
+    map()
+    if me.won {
+      box(&win, 50, 56, 140, 32, TEAL + 4)
+      text_mid(&win, 50, 60, 140, "Çıkışı buldun!", YELLOW + 14)
+      text_mid(&win, 50, 74, 140, "Boşluk: yeni dehliz", WHITE)
+    }
+    show_all()
+    sounds()
+    var limit = 1
+    if !me.left && !me.right && !me.ahead && !me.back && ring == 0 { limit = -1 }
+    var got = wait(&e, limit)
+    if limit < 0 { last = frame_no() - 1 }
+    while got {
+      if e.kind == Ev.key || e.kind == Ev.keyup {
+        let on = e.kind == Ev.key
+        match e.key & 255 {
+          K_LEFT, 'a' => me.left = on
+          K_RIGHT, 'd' => me.right = on
+          K_UP, 'w' => me.ahead = on
+          K_DOWN, 's' => me.back = on
+          ' ' => {
+            if me.won { new_maze() }
+          }
+          else => { }
+        }
+      }
+      got = wait(&e, 0)
+    }
+    if !me.won { walk(clamp(frame_no() - last, 1, 4)) }
+    last = frame_no()
+  }
+}

@@ -1,0 +1,8 @@
+// The sound chip: four voices, each with a pitch, a waveform and a loudness that the machine writes into its registers.
+const SHAPES = ['square', 'triangle', 'sawtooth'];
+export class Sound {
+  constructor() { this.ctx = null; this.on = false; }
+  toggle() { this.on = !this.on; if (this.on && !this.ctx) { const c = (this.ctx = new AudioContext()), out = c.createGain(); out.gain.value = 0.16; out.connect(c.destination); const noise = c.createBuffer(1, c.sampleRate, c.sampleRate), d = noise.getChannelData(0); let s = 1; for (let i = 0; i < d.length; i++) { s = Math.imul(s, 1103515245) + 12345 | 0; d[i] = (s >>> 16 & 1023) / 512 - 1; } this.v = Array.from({ length: 4 }, () => { const o = c.createOscillator(), n = c.createBufferSource(), a = c.createGain(), b = c.createGain(); a.gain.value = b.gain.value = 0; n.buffer = noise; n.loop = true; o.connect(a).connect(out); n.connect(b).connect(out); o.start(); n.start(); return { o, a, n, b, last: '' }; }); } if (this.ctx) this.on ? this.ctx.resume() : this.ctx.suspend(); return this.on; }
+  /** regs: pitch in hertz, waveform, loudness (0..15) and one unused word for each voice. */
+  play(regs, quiet) { if (!this.on || !this.v) return; const t = this.ctx.currentTime; this.v.forEach((v, i) => { const hz = Math.max(0, Math.min(8000, regs[i * 4])), kind = regs[i * 4 + 1] & 3, loud = quiet || !hz ? 0 : (regs[i * 4 + 2] & 15) / 15, key = `${hz},${kind},${loud}`; if (key === v.last) return; v.last = key; if (kind < 3) { v.o.type = SHAPES[kind]; if (hz) v.o.frequency.setTargetAtTime(hz, t, 0.004); } else v.n.playbackRate.setTargetAtTime(Math.max(0.05, hz / 1500), t, 0.004); v.a.gain.setTargetAtTime(kind < 3 ? loud : 0, t, 0.006); v.b.gain.setTargetAtTime(kind === 3 ? loud : 0, t, 0.006); }); }
+}

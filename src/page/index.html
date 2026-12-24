@@ -1,0 +1,64 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+<meta charset="utf-8">
+<title>Zerre</title>
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="description" content="A small computer that can tell you why every dot on its screen has its colour, down to the transistor.">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline' 'wasm-unsafe-eval'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; connect-src 'none'; form-action 'none'; base-uri 'none'">
+<style>/*CSS*/</style>
+</head>
+<body data-mode="play">
+<svg id="land" viewBox="0 0 1600 900" preserveAspectRatio="xMidYMax slice" aria-hidden="true"></svg>
+<div id="app">
+  <header>
+    <h1>Zerre</h1>
+    <p id="motto"></p>
+    <nav>
+      <button id="tour" class="soft"></button>
+      <button id="sound" class="soft round" aria-pressed="false"></button>
+      <button id="tongue" class="soft round"></button>
+      <button id="about" class="soft round">?</button>
+    </nav>
+  </header>
+  <main>
+    <div id="desk">
+      <figure id="whole" class="monitor">
+        <div class="glass"><canvas id="screen" class="play" tabindex="0"></canvas><svg id="mark" viewBox="0 0 480 270" aria-hidden="true"></svg><canvas id="lens" width="99" height="99" hidden></canvas><p id="boot">Zerre</p></div>
+        <figcaption></figcaption>
+      </figure>
+      <figure id="cut" class="monitor" hidden>
+        <div class="glass"><canvas id="screen2"></canvas></div>
+        <figcaption></figcaption>
+      </figure>
+    </div>
+    <aside id="side" hidden></aside>
+  </main>
+  <p id="hint" role="status"></p>
+  <div id="pad" hidden>
+    <button data-key="3" aria-label="sol">◀</button><span><button data-key="1" aria-label="yukarı">▲</button><button data-key="2" aria-label="aşağı">▼</button></span><button data-key="4" aria-label="sağ">▶</button><button data-key="13" class="wide">Enter</button><button id="letters" class="wide" aria-label="klavye">abc</button><input id="typed" autocomplete="off" autocapitalize="off" spellcheck="false" aria-label="klavye">
+  </div>
+  <div id="time" hidden>
+    <button id="back1" class="soft round" aria-label="-">‹</button>
+    <input id="slider" type="range" min="0" max="1000" value="1000" aria-label="zaman">
+    <button id="next1" class="soft round" aria-label="+">›</button>
+    <output id="when"></output>
+    <button id="branch" class="soft"></button>
+  </div>
+  <footer id="verbs">
+    <button id="ask" class="verb"></button>
+    <button id="how" class="verb"></button>
+    <button id="break" class="verb"></button>
+  </footer>
+</div>
+<section id="lift" hidden aria-label="Nasıl?">
+  <nav id="floors"></nav>
+  <div id="stage"><canvas id="chip"></canvas><div id="board"></div><div id="tools"></div><p id="wait" hidden></p></div>
+  <article id="tell"></article>
+</section>
+<div id="guide" hidden role="status"></div>
+<dialog id="info"></dialog>
+<script>/*ASSETS*/</script>
+<script>/*CODE*/</script>
+</body>
+</html>

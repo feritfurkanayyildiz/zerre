@@ -1,0 +1,131 @@
+// Dosyalar: what is on the disk.
+use app
+use icons
+const W = 236
+const H = 180
+const ROW = 18
+const SHOWN = 7
+var pixels: [42480]u8
+var list: [128]Entry
+var count: i32 = 0
+var top: i32 = 0
+var chosen: i32 = -1
+var sure: bool = false
+
+//? tr: Diskteki dosyaların listesi okundu
+//? en: The list of files was read from the disk
+fn load_list() {
+  count = 0
+  for i in 0..128 {
+    if file_entry(i, &list[count]) { count += 1 }
+  }
+  chosen = min(chosen, count - 1)
+}
+fn name_of(i: i32) -> []u8 { return list[i].name[0..list[i].name_n] }
+fn icon_of(i: i32) -> i32 {
+  for k in 0..PROGRAMS {
+    if equal(program_file(k), name_of(i)) { return k }
+  }
+  let n = name_of(i)
+  if find(n, '.') < 0 { return 5 }
+  if n[n.len - 1] == 'a' { return 2 }
+  if n[n.len - 1] == 'z' { return 7 }
+  return 3
+}
+//? tr: Dosyalar penceresi baştan çizildi
+//? en: The Dosyalar window was drawn again
+fn draw() {
+  fill(&win, 0, 0, W, H, GRAY + 14)
+  var used = 0
+  for i in 0..count { used += (list[i].size + 1023) / 1024 }
+  for r in 0..SHOWN {
+    let i = top + r
+    if i < count {
+      let y = 4 + r * ROW
+      var c = GRAY + 2
+      if i == chosen {
+        box(&win, 3, y, W - 14, ROW - 1, TEAL + 6)
+        c = WHITE
+      }
+      //? tr: Diskteki {i}. dosyanın satırı çizildi
+      //? en: The row for file number {i} was drawn
+      picture(&win, 7, y, 16, program_icon(icon_of(i)))
+      text(&win, 28, y + 3, name_of(i), c)
+      var t = Text{ b: [0; 160], n: 0 }
+      put_num(&t, list[i].size)
+      put(&t, " bayt")
+      text(&win, W - 18 - t.n * LETTER_W, y + 3, view(&t), c)
+    }
+  }
+  if count > SHOWN {
+    fill(&win, W - 8, 4, 5, SHOWN * ROW, GRAY + 11)
+    fill(&win, W - 8, 4 + top * SHOWN * ROW / count, 5, SHOWN * SHOWN * ROW / count, TEAL + 6)
+  }
+  fill(&win, 0, H - 48, W, 48, TEAL + 3)
+  if button(4, H - 44, 40, "Aç", GREEN) { open_chosen() }
+  var label = "Sil"
+  if sure { label = "Emin misin?" }
+  if button(48, H - 44, 76, label, RED) && chosen >= 0 {
+    if sure {
+      delete_file(name_of(chosen))
+      load_list()
+      sure = false
+    } else { sure = true }
+  }
+  frame(&win, 4, H - 22, W - 8, 8, TEAL + 7)
+  fill(&win, 5, H - 21, (W - 10) * used / 4079, 6, YELLOW + 11)
+  var t = Text{ b: [0; 160], n: 0 }
+  put_num(&t, count)
+  put(&t, " dosya, ")
+  put_num(&t, used)
+  put(&t, " / 4079 KB")
+  text(&win, 4, H - 13, view(&t), GRAY + 13)
+  show_all()
+}
+fn open_chosen() {
+  if chosen < 0 { return }
+  match icon_of(chosen) {
+    2 => {
+      if find(name_of(chosen), '.') < 0 { start("boya") } else { start_with("boya", name_of(chosen)) }
+    }
+    3 => {
+      if find(name_of(chosen), '.') < 0 { start("defter") } else { start_with("defter", name_of(chosen)) }
+    }
+    7 => start("atolye")
+    else => start(name_of(chosen))
+  }
+}
+fn main() {
+  open_window("Dosyalar", W, H, pixels)
+  load_list()
+  draw()
+  var last = -100
+  var e: Event
+  while true {
+    wait(&e, -1)
+    track(&e)
+    match e.kind {
+      Ev.down => {
+        let r = (e.y - 4) / ROW
+        if e.y >= 4 && r < SHOWN && top + r < count {
+          sure = false
+          if chosen == top + r && frame_no() - last < 30 { open_chosen() }
+          chosen = top + r
+          last = frame_no()
+        }
+      }
+      Ev.wheel => top = clamp(top + e.key, 0, max(count - SHOWN, 0))
+      Ev.key => {
+        if e.key == K_DOWN { chosen = min(chosen + 1, count - 1) }
+        if e.key == K_UP { chosen = max(chosen - 1, 0) }
+        if e.key == K_ENTER { open_chosen() }
+        if chosen < top && chosen >= 0 { top = chosen }
+        if chosen >= top + SHOWN { top = chosen - SHOWN + 1 }
+      }
+      Ev.disk => load_list()
+      else => { }
+    }
+    load_list()
+    draw()
+  }
+}

@@ -1,0 +1,151 @@
+// Drawing. A colour is one byte: the hue in the upper half, the brightness in the lower half.
+use core
+use font
+const GRAY = 0x00
+const RED = 0x10
+const ORANGE = 0x20
+const AMBER = 0x30
+const YELLOW = 0x40
+const LIME = 0x50
+const GREEN = 0x60
+const TEAL = 0x70
+const CYAN = 0x80
+const SKY = 0x90
+const BLUE = 0xa0
+const INDIGO = 0xb0
+const VIOLET = 0xc0
+const MAGENTA = 0xd0
+const PINK = 0xe0
+const BROWN = 0xf0
+const BLACK = 0
+const WHITE = 15
+
+// A picture in memory, and the part of it that may be drawn on.
+struct Surf { p: *u8, w: i32, h: i32, x0: i32, y0: i32, x1: i32, y1: i32 }
+fn surface(s: *Surf, p: *u8, w: i32, h: i32) {
+  *s = Surf{ p, w, h, x0: 0, y0: 0, x1: w, y1: h }
+}
+fn dot(s: *Surf, x: i32, y: i32, c: i32) {
+  if x >= s.x0 && x < s.x1 && y >= s.y0 && y < s.y1 {
+    s.p[y * s.w + x] = c as u8
+  }
+}
+fn fill(s: *Surf, x: i32, y: i32, w: i32, h: i32, c: i32) {
+  let xa = max(x, s.x0)
+  let xb = min(x + w, s.x1)
+  let ya = max(y, s.y0)
+  let yb = min(y + h, s.y1)
+  if xa >= xb { return }
+  for row in ya..yb { set(&s.p[row * s.w + xa], c as u8, xb - xa) }
+}
+fn frame(s: *Surf, x: i32, y: i32, w: i32, h: i32, c: i32) {
+  fill(s, x, y, w, 1, c)
+  fill(s, x, y + h - 1, w, 1, c)
+  fill(s, x, y, 1, h, c)
+  fill(s, x + w - 1, y, 1, h, c)
+}
+// A filled box with its corners taken off.
+fn box(s: *Surf, x: i32, y: i32, w: i32, h: i32, c: i32) {
+  fill(s, x + 1, y, w - 2, 1, c)
+  fill(s, x, y + 1, w, h - 2, c)
+  fill(s, x + 1, y + h - 1, w - 2, 1, c)
+}
+//? tr: Buraya "{ch:char}" harfi çizildi
+//? en: The letter "{ch:char}" was drawn here
+fn letter(s: *Surf, x: i32, y: i32, ch: u8, c: i32) {
+  if x >= s.x1 || x + 5 <= s.x0 || y >= s.y1 || y + LETTER_H <= s.y0 { return }
+  let rows = &font[ch as i32 * LETTER_H]
+  let whole = x >= s.x0 && x + 5 <= s.x1
+  for r in 0..LETTER_H {
+    let bits = rows[r] as i32
+    let yy = y + r
+    if bits != 0 && yy >= s.y0 && yy < s.y1 {
+      let line = &s.p[yy * s.w + x]
+      for k in 0..5 {
+        if bits & 16 >> k != 0 && (whole || x + k >= s.x0 && x + k < s.x1) { line[k] = c as u8 }
+      }
+    }
+  }
+}
+fn text(s: *Surf, x: i32, y: i32, t: []u8, c: i32) {
+  for i in 0..t.len { letter(s, x + i * LETTER_W, y, t[i], c) }
+}
+fn text_mid(s: *Surf, x: i32, y: i32, w: i32, t: []u8, c: i32) {
+  text(s, x + (w - t.len * LETTER_W + 1) / 2, y, t, c)
+}
+fn line(s: *Surf, xa: i32, ya: i32, xb: i32, yb: i32, c: i32) {
+  let dx = abs(xb - xa)
+  let dy = -abs(yb - ya)
+  var sx = 1
+  var sy = 1
+  if xa > xb { sx = -1 }
+  if ya > yb { sy = -1 }
+  var x = xa
+  var y = ya
+  var e = dx + dy
+  while true {
+    dot(s, x, y, c)
+    if x == xb && y == yb { return }
+    let e2 = 2 * e
+    if e2 >= dy {
+      e += dy
+      x += sx
+    }
+    if e2 <= dx {
+      e += dx
+      y += sy
+    }
+  }
+}
+fn disc(s: *Surf, cx: i32, cy: i32, r: i32, c: i32) {
+  var half = 0
+  for dy in -r..r + 1 {
+    half = 0
+    while half * half + dy * dy <= r * r + r { half += 1 }
+    fill(s, cx - half + 1, cy + dy, 2 * half - 1, 1, c)
+  }
+}
+// Pictures are written as text: one letter per dot.
+fn ink(ch: u8) -> i32 {
+  match ch {
+    'k' => return BLACK + 1
+    'w' => return WHITE
+    's' => return GRAY + 11
+    'S' => return GRAY + 6
+    'r' => return RED + 9
+    'R' => return RED + 5
+    'o' => return ORANGE + 10
+    'O' => return ORANGE + 6
+    'y' => return YELLOW + 12
+    'Y' => return AMBER + 9
+    'g' => return GREEN + 10
+    'G' => return GREEN + 6
+    'c' => return CYAN + 11
+    'C' => return TEAL + 7
+    'b' => return SKY + 9
+    'B' => return BLUE + 6
+    'v' => return VIOLET + 10
+    'V' => return VIOLET + 6
+    'm' => return PINK + 11
+    'M' => return MAGENTA + 7
+    'n' => return BROWN + 9
+    'N' => return BROWN + 5
+    else => return -1
+  }
+}
+var inks: [128]i16
+fn picture(s: *Surf, x: i32, y: i32, w: i32, art: []u8) {
+  if inks[0] == 0 {
+    for i in 0..128 { inks[i] = ink(i as u8) as i16 }
+  }
+  let from = max(s.x0 - x, 0)
+  let to = min(s.x1 - x, w)
+  for r in max(s.y0 - y, 0)..min(s.y1 - y, art.len / w) {
+    let row = &s.p[(y + r) * s.w + x]
+    let src = &art.ptr[r * w]
+    for k in from..to {
+      let c = inks[src[k] as i32 & 127] as i32
+      if c >= 0 { row[k] = c as u8 }
+    }
+  }
+}

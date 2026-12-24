@@ -1,0 +1,10 @@
+// The last floor: grains that fall. Their number is the number of electrons that moved, in handfuls.
+export class Sand {
+  constructor(canvas, up) { this.w = 160; this.h = 120; canvas.width = this.w; canvas.height = this.h; this.c = canvas.getContext('2d'); this.image = this.c.createImageData(this.w, this.h); this.p = new Uint32Array(this.image.data.buffer); this.total = 1400; this.left = this.total; this.up = up; this.t = 0; this.rest = 0; this.g = new Uint8Array(this.w * this.h); canvas.style.objectFit = 'cover'; this.walls(); this.s = 9; }
+  rnd() { return ((this.s = Math.imul(this.s, 1103515245) + 12345 | 0) >>> 9 & 1023) / 1024; }
+  walls() { const { w, h, g } = this; for (let i = 0; i < 43; i++) { g[(14 + i) * w + 34 + i] = 9; g[(14 + i) * w + w - 35 - i] = 9; g[(14 + i) * w + 35 + i] = 9; g[(14 + i) * w + w - 36 - i] = 9; } for (let x = 0; x < w; x++) g[(h - 5) * w + x] = 9; let n = this.total; for (let y = 57; y > 4 && n > 0; y--) for (let x = 0; x < w && n > 0; x++) { const a = 34 + (y - 14) + 2, b = w - 36 - (y - 14) - 1; if (y >= 14 && x >= a && x <= b) { g[y * w + x] = 1 + (x * 7 + y * 13) % 5; n--; } } this.total -= n; }
+  frame(dt) {
+    const { w, h, g, p } = this; this.t += dt; let steps = Math.min(3, Math.round(dt * 90)); while (steps-- > 0) for (let y = h - 2; y >= 0; y--) { const left = this.rnd() < 0.5; for (let k = 0; k < w; k++) { const x = left ? k : w - 1 - k, i = y * w + x, v = g[i]; if (!v || v === 9) continue; if (!g[i + w]) { g[i + w] = v; g[i] = 0; } else { const d = this.rnd() < 0.5 ? 1 : -1; if (x + d >= 0 && x + d < w && !g[i + w + d] && !g[i + d]) { g[i + w + d] = v; g[i] = 0; } else if (x - d >= 0 && x - d < w && !g[i + w - d] && !g[i - d]) { g[i + w - d] = v; g[i] = 0; } } } }
+    if (this.t > 16) { this.t = 0; this.total = 1400; g.fill(0); this.walls(); } const C = [0xff24060d, 0xff66d9ff, 0xff3cc2ff, 0xff2fa6f2, 0xff8fe6ff, 0xff4db4ff, 0, 0, 0, 0xffc2894f]; for (let i = 0; i < p.length; i++) p[i] = C[g[i]]; this.c.putImageData(this.image, 0, 0);
+  }
+}

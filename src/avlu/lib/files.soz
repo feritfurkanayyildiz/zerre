@@ -1,0 +1,144 @@
+// Files. New contents always go to unused blocks first; then one single write makes them real.
+// Power can fail between any two instructions and every file is still either the old one or the new one.
+use core
+const FILES = 128
+const EXTENTS = 20
+const BLOCK = 1024
+const BLOCKS = 4096
+const FIRST = 17
+
+struct Extent { at: u16, n: u16 }
+struct Inode { name: [28]u8, name_n: u8, used: u8, pad: u16, size: i32, ext: [EXTENTS]Extent, spare: [3]i32 }
+var inodes: [FILES]Inode
+var taken: [BLOCKS]u8
+
+fn disk() -> *i32 { return 0x10004000 as *i32 }
+fn sector_read(n: i32, to: *u8, count: i32) {
+  let d = disk()
+  d[0] = n
+  d[1] = 1
+  // the window of the disk only answers to whole words
+  let words = count / 4
+  if to as i32 & 3 == 0 {
+    copy(to, 0x10004200 as *u8, words * 4)
+  } else {
+    for i in 0..words {
+      let w = d[128 + i]
+      let p = &to[i * 4]
+      p[0] = w as u8
+      p[1] = (w >> 8) as u8
+      p[2] = (w >> 16) as u8
+      p[3] = (w >> 24) as u8
+    }
+  }
+  if count & 3 != 0 {
+    let last = d[128 + words]
+    for k in 0..count & 3 { to[words * 4 + k] = (last >> k * 8) as u8 }
+  }
+}
+fn sector_write(n: i32, from: *u8, count: i32) {
+  let d = disk()
+  if from as i32 & 3 == 0 {
+    copy(0x10004200 as *u8, from, count + 3 & -4)
+  } else {
+    for i in 0..(count + 3) / 4 {
+      let p = &from[i * 4]
+      d[128 + i] = p[0] as i32 | p[1] as i32 << 8 | p[2] as i32 << 16 | p[3] as i32 << 24
+    }
+  }
+  d[0] = n
+  d[1] = 2
+}
+fn files_mount() {
+  for i in 0..FILES / 4 { sector_read(2 + i, &inodes[i * 4] as *u8, 512) }
+  set(&taken[0], 0, BLOCKS)
+  set(&taken[0], 1, FIRST)
+  for i in 0..FILES {
+    if inodes[i].used != 0 { mark(&inodes[i], 1) }
+  }
+}
+fn mark(f: *Inode, v: u8) {
+  for e in 0..EXTENTS {
+    for b in 0..f.ext[e].n as i32 { taken[(f.ext[e].at as i32 + b) & (BLOCKS - 1)] = v }
+  }
+}
+fn file_find(name: []u8) -> i32 {
+  if name.len == 0 || name.len > 28 { return -1 }
+  for i in 0..FILES {
+    let f = &inodes[i]
+    if f.used != 0 && equal(f.name[0..min(f.name_n as i32, 28)], name) { return i }
+  }
+  return -1
+}
+fn file_load(i: i32, to: *u8, room: i32) -> i32 {
+  let f = &inodes[i]
+  let size = min(f.size, room)
+  var done = 0
+  for e in 0..EXTENTS {
+    for b in 0..f.ext[e].n as i32 * 2 {
+      if done < size {
+        let n = min(512, size - done)
+        sector_read(f.ext[e].at as i32 * 2 + b, &to[done], n)
+        done += n
+      }
+    }
+  }
+  return size
+}
+fn inode_write(i: i32) {
+  let first = i & -4
+  sector_write(2 + i / 4, &inodes[first] as *u8, 512)
+}
+fn file_save(name: []u8, data: []u8) -> i32 {
+  if name.len == 0 || name.len > 28 { return -1 }
+  var i = file_find(name)
+  if i < 0 {
+    for k in 0..FILES {
+      if inodes[k].used == 0 && i < 0 { i = k }
+    }
+    if i < 0 { return -1 }
+  }
+  var fresh = Inode{ name: [0; 28], name_n: name.len as u8, used: 1, pad: 0, size: data.len, ext: [Extent{ at: 0, n: 0 }; EXTENTS], spare: [0; 3] }
+  copy(&fresh.name[0], name.ptr, name.len)
+  // choose blocks that nothing uses
+  var need = (data.len + BLOCK - 1) / BLOCK
+  var e = -1
+  for b in FIRST..BLOCKS {
+    if need > 0 && taken[b] == 0 {
+      if e >= 0 && fresh.ext[e].at as i32 + fresh.ext[e].n as i32 == b {
+        fresh.ext[e].n += 1
+      } else {
+        e += 1
+        if e == EXTENTS { return -1 }
+        fresh.ext[e] = Extent{ at: b as u16, n: 1 }
+      }
+      need -= 1
+    }
+  }
+  if need > 0 { return -1 }
+  var done = 0
+  for x in 0..e + 1 {
+    for b in 0..fresh.ext[x].n as i32 * 2 {
+      if done < data.len {
+        sector_write(fresh.ext[x].at as i32 * 2 + b, &data.ptr[done], min(512, data.len - done))
+        done += 512
+      }
+    }
+  }
+  // this one write switches from the old file to the new one
+  let old = inodes[i]
+  inodes[i] = fresh
+  inode_write(i)
+  if old.used != 0 { mark(&old, 0) }
+  mark(&fresh, 1)
+  return data.len
+}
+fn file_delete(name: []u8) -> i32 {
+  let i = file_find(name)
+  if i < 0 { return -1 }
+  mark(&inodes[i], 0)
+  inodes[i].used = 0
+  inodes[i].name_n = 0
+  inode_write(i)
+  return 0
+}

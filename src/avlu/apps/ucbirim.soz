@@ -1,0 +1,218 @@
+// Uçbirim: talk to the computer by typing.
+use app
+use icons
+const COLS = 50
+const ROWS = 14
+const W = 308
+const H = 168
+var pixels: [51744]u8
+var grid: [700]u8
+var tint: [ROWS]u8
+var row: i32 = 0
+var col: i32 = 0
+var input: Text
+var before: Text
+var room: [8192]u8
+
+fn scroll() {
+  if row < ROWS { return }
+  copy(&grid[0], &grid[COLS], COLS * (ROWS - 1))
+  copy(&tint[0], &tint[1], ROWS - 1)
+  set(&grid[COLS * (ROWS - 1)], ' ', COLS)
+  row = ROWS - 1
+}
+//? tr: Uçbirim şunu yazdı: {s}
+//? en: The terminal wrote: {s}
+fn out(s: []u8, c: i32) {
+  for i in 0..s.len {
+    if s[i] == '\n' || col == COLS {
+      row += 1
+      col = 0
+      scroll()
+    }
+    tint[row] = c as u8
+    if s[i] >= ' ' {
+      grid[row * COLS + col] = s[i]
+      col += 1
+    }
+  }
+}
+fn out_num(n: i32, c: i32) {
+  var t = Text{ b: [0; 160], n: 0 }
+  put_num(&t, n)
+  out(view(&t), c)
+}
+//? tr: Uçbirim ekranı baştan çizildi
+//? en: The terminal was drawn again
+fn draw() {
+  fill(&win, 0, 0, W, H, GRAY + 1)
+  for r in 0..ROWS {
+    for c in 0..COLS {
+      let ch = grid[r * COLS + c]
+      if ch != ' ' { letter(&win, 4 + c * 6, 2 + r * 12, ch, tint[r] as i32) }
+    }
+  }
+  fill(&win, 4 + col * 6, 3 + row * 12, 5, 9, GREEN + 11)
+  show_all()
+}
+fn prompt() {
+  if col > 0 { out("\n", WHITE) }
+  out("> ", GREEN + 13)
+}
+
+// ---- sums: + - * / and brackets ----
+var src: []u8 = ""
+var pos: i32 = 0
+var wrong: bool = false
+fn skip() {
+  while pos < src.len && src[pos] == ' ' { pos += 1 }
+}
+fn take(c: u8) -> bool {
+  skip()
+  if pos < src.len && src[pos] == c {
+    pos += 1
+    return true
+  }
+  return false
+}
+fn atom() -> i32 {
+  if take('(') {
+    let v = sum()
+    if !take(')') { wrong = true }
+    return v
+  }
+  if take('-') { return -atom() }
+  skip()
+  let from = pos
+  while pos < src.len && src[pos] >= '0' && src[pos] <= '9' { pos += 1 }
+  if from == pos { wrong = true }
+  return parse_num(src[from..pos])
+}
+fn product() -> i32 {
+  var v = atom()
+  while !wrong {
+    if take('*') { v *= atom() } else if take('/') {
+      let d = atom()
+      if d == 0 { wrong = true } else { v /= d }
+    } else { return v }
+  }
+  return v
+}
+fn sum() -> i32 {
+  var v = product()
+  while !wrong {
+    if take('+') { v += product() } else if take('-') { v -= product() } else { return v }
+  }
+  return v
+}
+
+//? tr: "{s}" komutu yürütüldü
+//? en: The command "{s}" was carried out
+fn command(s: []u8) {
+  if s.len == 0 { return }
+  let cut = find(s, ' ')
+  var word = s
+  var rest = s[s.len..s.len]
+  if cut >= 0 {
+    word = s[0..cut]
+    rest = s[cut + 1..s.len]
+  }
+  if equal(word, "yardım") {
+    out("dosyalar  oku AD  yaz AD YAZI  sil AD\nsüreçler  durdur NO  saat  sayaç  temizle\nBir programın adı onu başlatır: yilan, dehliz...\nHesap da yapar: 12*(3+4)", GRAY + 13)
+  } else if equal(word, "dosyalar") { list() } else if equal(word, "oku") { read(rest) } else if equal(word, "yaz") { write(rest) } else if equal(word, "sil") {
+    if delete_file(rest) < 0 { out("Böyle bir dosya yok", RED + 12) } else { out("Silindi", GRAY + 13) }
+  } else if equal(word, "süreçler") { processes() } else if equal(word, "durdur") {
+    if rest.len == 0 || sys(16, parse_num(rest), 0, 0) < 0 { out("Böyle bir süreç yok", RED + 12) } else { out("Durduruldu", GRAY + 13) }
+  } else if equal(word, "saat") {
+    let t = clock()
+    out_num(t / 3600, YELLOW + 13)
+    out(":", YELLOW + 13)
+    out_num(t / 60 % 60, YELLOW + 13)
+  } else if equal(word, "sayaç") { out_num(ticks(), YELLOW + 13) } else if equal(word, "temizle") {
+    set(&grid[0], ' ', grid.len)
+    row = 0
+    col = 0
+  } else if s[0] >= '0' && s[0] <= '9' || s[0] == '(' || s[0] == '-' {
+    src = s
+    pos = 0
+    wrong = false
+    let v = sum()
+    skip()
+    if wrong || pos < s.len { out("Bu hesabı anlamadım", RED + 12) } else { out_num(v, YELLOW + 13) }
+  } else if start_with(word, rest) < 0 {
+    out("Böyle bir komut yok: ", RED + 12)
+    out(word, RED + 12)
+  }
+}
+fn list() {
+  var e: Entry
+  for i in 0..128 {
+    if file_entry(i, &e) {
+      if col > 0 { out("\n", CYAN + 13) }
+      out(e.name[0..e.name_n], CYAN + 13)
+      while col < 24 { out(" ", CYAN + 13) }
+      out_num(e.size, CYAN + 13)
+    }
+  }
+}
+fn read(name: []u8) {
+  let n = read_file(name, room)
+  if n < 0 { out("Böyle bir dosya yok", RED + 12) } else { out(room[0..min(n, 1200)], GRAY + 14) }
+}
+fn write(s: []u8) {
+  let cut = find(s, ' ')
+  if cut <= 0 || write_file(s[0..cut], s[cut + 1..s.len]) < 0 { out("Yazılamadı", RED + 12) } else { out("Yazıldı", GRAY + 13) }
+}
+fn processes() {
+  var name: [16]u8
+  for i in 0..14 {
+    let n = sys(15, i, &name as i32, 0)
+    if n > 0 {
+      if col > 0 { out("\n", PINK + 13) }
+      out_num(i, PINK + 13)
+      out(" ", PINK + 13)
+      out(name[0..n], PINK + 13)
+    }
+  }
+}
+fn main() {
+  open_window("Uçbirim", W, H, pixels)
+  set(&grid[0], ' ', grid.len)
+  out("Avlu 1.0  -  yardım yaz, Enter'a bas\n", AMBER + 12)
+  prompt()
+  draw()
+  var e: Event
+  while true {
+    wait(&e, -1)
+    if e.kind == Ev.key {
+      let c = e.key & 255
+      if c == K_ENTER {
+        out("\n", WHITE)
+        before = input
+        command(view(&input))
+        input.n = 0
+        prompt()
+      } else if c == K_BACK {
+        if input.n > 0 {
+          input.n -= 1
+          if col == 0 {
+            row -= 1
+            col = COLS
+          }
+          col -= 1
+          grid[row * COLS + col] = ' '
+        }
+      } else if c == K_UP && input.n == 0 {
+        input = before
+        out(view(&input), GREEN + 13)
+      } else if c >= 32 && c != 127 && input.n < 90 {
+        //? tr: "{c:char}" tuşuna bastın
+        //? en: You pressed the key "{c:char}"
+        put_char(&input, c as u8)
+        var one = [c as u8; 1]
+        out(one, GREEN + 13)
+      }
+      draw()
+    }
+  }
+}

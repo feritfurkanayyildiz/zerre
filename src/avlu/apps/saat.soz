@@ -1,0 +1,98 @@
+// Saat: a clock with hands, and a stopwatch.
+use app
+use turn
+const W = 136
+const H = 176
+var pixels: [23936]u8
+var started: i32 = -1
+var kept: i32 = 0
+
+fn hand(a: i32, r: i32, c: i32, thick: i32) {
+  // 0 points up and the angle grows to the right
+  let x = 68 + sin(a) * r / 16384
+  let y = 66 - cos(a) * r / 16384
+  for k in 0..thick {
+    line(&win, 68 + k, 66, x + k, y, c)
+    line(&win, 68, 66 + k, x, y + k, c)
+  }
+}
+//? tr: Saat baştan çizildi
+//? en: The clock was drawn again
+fn draw() {
+  let t = clock()
+  let hour = t / 3600
+  let minute = t / 60 % 60
+  let second = t % 60
+  fill(&win, 0, 0, W, H, INDIGO + 2)
+  //? tr: Saatin yuvarlak yüzü çizildi
+  //? en: The round face of the clock was drawn
+  disc(&win, 68, 66, 60, AMBER + 9)
+  disc(&win, 68, 66, 57, RED + 5)
+  disc(&win, 68, 66, 53, GRAY + 14)
+  for i in 0..60 {
+    let a = i * 1024 / 60
+    let far = 51
+    if i % 5 == 0 {
+      fill(&win, 67 + sin(a) * 47 / 16384, 65 - cos(a) * 47 / 16384, 3, 3, TEAL + 6)
+    } else { dot(&win, 68 + sin(a) * far / 16384, 66 - cos(a) * far / 16384, GRAY + 6) }
+  }
+  //? tr: Saat {hour}, dakika {minute}, saniye {second} için kollar çizildi
+  //? en: The hands were drawn for {hour} hours, {minute} minutes, {second} seconds
+  hand((hour % 12 * 60 + minute) * 1024 / 720, 28, INDIGO + 4, 3)
+  hand((minute * 60 + second) * 1024 / 3600, 42, TEAL + 5, 2)
+  hand(second * 1024 / 60, 46, RED + 9, 1)
+  disc(&win, 68, 66, 3, RED + 7)
+  var s = Text{ b: [0; 160], n: 0 }
+  put_two(&s, hour)
+  put(&s, ":")
+  put_two(&s, minute)
+  put(&s, ":")
+  put_two(&s, second)
+  text_mid(&win, 0, 132, W, view(&s), YELLOW + 14)
+  watch()
+  show_all()
+}
+//? tr: Kronometre çizildi
+//? en: The stopwatch was drawn
+fn watch() {
+  var n = kept
+  if started >= 0 { n += frame_no() - started }
+  var label = "Başlat"
+  if started >= 0 { label = "Durdur" }
+  if button(6, 150, 48, label, GREEN) {
+    if started >= 0 {
+      kept = n
+      started = -1
+    } else { started = frame_no() }
+  }
+  if button(58, 150, 28, "Sil", RED) {
+    kept = 0
+    started = -1
+    n = 0
+  }
+  fill(&win, 90, 150, 44, 16, INDIGO + 2)
+  var s = Text{ b: [0; 160], n: 0 }
+  put_num(&s, n / 60)
+  put(&s, ",")
+  put_two(&s, n % 60 * 100 / 60)
+  text(&win, 92, 152, view(&s), WHITE)
+}
+fn main() {
+  open_window("Saat", W, H, pixels)
+  draw()
+  var shown = clock()
+  var e: Event
+  while true {
+    var limit = 10
+    if started >= 0 { limit = 3 }
+    wait(&e, limit)
+    track(&e)
+    if clock() != shown {
+      shown = clock()
+      draw()
+    } else {
+      watch()
+      show(0, 148, W, 20)
+    }
+  }
+}

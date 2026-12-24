@@ -1,0 +1,19 @@
+// Makes every wire strong enough: stronger cells, helpers (buffers) for wires with many readers, and the tree that carries the clock.
+import { cellByName } from '../cells/library.js';
+import { isClock } from '../synth/netlist.js';
+export const WIRE_FF = 0.6 * 0.205; // femtofarad per grid step
+const STRONG = { NAND2: 'NAND2X2', NOR2: 'NOR2X2', INV1: 'INV2', INV2: 'INV4', INV4: 'INV8', BUF2: 'BUF4', BUF4: 'BUF8' }, force = (t) => ({ INV2: 2, INV4: 4, INV8: 8, BUF2: 2, BUF4: 4, BUF8: 8, NAND2X2: 2, NOR2X2: 1.4, NOR2: 0.7, NOR3: 0.5, AOI21: 0.7, OAI21: 0.8, AOI22: 0.7, OAI22: 0.7, XOR2: 0.7, NAND3: 0.8, XNOR2: 0.8, DFF: 0.9 })[t] ?? 1;
+export const capOf = (T, type, pin) => T[type][pin]?.cap ?? 0;
+/** Splits readers into groups that lie together. */
+function groups(list, pos, weight, max) { const total = list.reduce((s, q) => s + weight(q), 0); if (total <= max || list.length === 1) return [list]; const xs = list.map((q) => pos(q)[0]), ys = list.map((q) => pos(q)[1]), wide = Math.max(...xs) - Math.min(...xs) > Math.max(...ys) - Math.min(...ys), s = list.slice().sort((a, b) => pos(a)[wide ? 0 : 1] - pos(b)[wide ? 0 : 1]); let k = 0, sum = 0; while (k < s.length - 1 && (k === 0 || sum + weight(s[k]) / 2 < total / 2)) sum += weight(s[k++]); return [...groups(s.slice(0, k), pos, weight, max), ...groups(s.slice(k), pos, weight, max)]; }
+/** f: floor with places; T: timing library. Adds cells to the list and tells the floor where they should be. */
+export function strengthen(nl, f, T) {
+  const clk = nl.names.get('clk'), at = new Map(), X = (i) => at.get(i)?.[0] ?? f.x[i], Y = (i) => at.get(i)?.[1] ?? f.y[i], pos = ([i]) => [X(i), Y(i) * 9], mid = (list) => [list.reduce((s, q) => s + X(q[0]), 0) / list.length, list.reduce((s, q) => s + Y(q[0]), 0) / list.length]; let added = 0, bigger = 0;
+  const box = (list, i) => { const p = list.map(pos); if (i >= 0) p.push([X(i), Y(i) * 9]); const xs = p.map((q) => q[0]), ys = p.map((q) => q[1]); return Math.max(...xs) - Math.min(...xs) + Math.max(...ys) - Math.min(...ys); }, load = (list, i) => list.reduce((s, [c, p]) => s + capOf(T, nl.cells[c].type, p), 0) + box(list, i) * WIRE_FF * (1 + Math.min(1, list.length / 30));
+  const helper = (type, net, list, src) => { const out = nl.net(), i = nl.cell(type, { A: net, Y: out }, src); for (const [c, p] of list) nl.rewire(c, p, out); at.set(i, mid(list)); added++; return [i, 'A']; };
+  const count = nl.nets.length; for (let n = 0; n < count; n++) { const q = nl.nets[n]; if (n === clk || !q.to.length || q.more) continue; const c = q.from >= 0 ? nl.cells[q.from] : null; if (c && /^file/.test(q.name ?? '') && /BUF8|INV8/.test(c.type)) continue; let C = load(q.to, q.from); const limit = () => 80 * (c ? force(c.type) : 1); if (C <= limit()) continue;
+    while (c && STRONG[c.type] && C > limit() && C < 260) { nl.resize(q.from, STRONG[c.type]); bigger++; } if (C <= limit()) continue; const src = c?.src ?? 0; let list = q.to.slice(); if (C < 130 && list.length < 18) { helper('BUF4', n, list, src); continue; } for (;;) { const g = groups(list, pos, (e) => capOf(T, nl.cells[e[0]].type, e[1]) + 3, 125); list = g.map((l) => helper('BUF4', n, l, src)); if (list.length <= 5) break; } }
+  // the clock: three layers of strong helpers, each group about equally heavy
+  let sinks = nl.nets[clk].to.slice(); const tree = []; for (const max of [130, 110, 200]) { const g = groups(sinks, pos, (e) => capOf(T, nl.cells[e[0]].type, e[1]) + 1.5, max); sinks = g.map((l) => { const e = helper('BUF8', clk, l, 0); nl.cells[e[0]].name = 'clock'; return e; }); tree.push(g.length); if (g.length === 1) break; } if (sinks.length > 1) { const e = helper('BUF8', clk, sinks, 0); nl.cells[e[0]].name = 'clock'; tree.push(1); }
+  for (const c of nl.cells) if (c.type === 'DFF' && !isClock(nl, c.pins.CK, clk)) throw new Error('lost the clock'); f.grow(at); return { added, bigger, tree };
+}

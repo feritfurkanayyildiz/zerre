@@ -1,0 +1,93 @@
+// Atölye: write a program in Söz and run it. The compiler answers from outside the machine.
+use app
+use edit
+const W = 344
+const H = 204
+var pixels: [70176]u8
+var message: [200]u8
+var message_n: i32 = 0
+var message_c: i32 = WHITE
+var working: bool = false
+
+fn say(t: []u8, c: i32) {
+  message_n = min(t.len, message.len)
+  copy(&message[0], t.ptr, message_n)
+  message_c = c
+}
+fn run() {
+  if write_file("deneme.soz", ed[0..ed_n]) < 0 {
+    say("Diskte yer kalmadı", RED + 12)
+    return
+  }
+  ed_changed = false
+  working = true
+  say("Derleniyor...", YELLOW + 13)
+  sys(17, 1, 0, 0)
+}
+//? tr: Atölye'nin düğmeleri ve ileti satırı çizildi
+//? en: The buttons and the message line of Atölye were drawn
+fn bar() {
+  fill(&win, 0, 0, W, 20, INDIGO + 4)
+  if button(4, 2, 60, "Çalıştır", GREEN) { run() }
+  if button(68, 2, 48, "Kaydet", BLUE) {
+    write_file("deneme.soz", ed[0..ed_n])
+    ed_changed = false
+    say("Kaydedildi", GREEN + 13)
+  }
+  text(&win, 124, 4, "deneme.soz", YELLOW + 13)
+  if ed_changed { text(&win, 186, 4, "*", RED + 12) }
+  fill(&win, 0, H - 25, W, 25, INDIGO + 4)
+  let wide = (W - 8) / LETTER_W
+  text(&win, 4, H - 24, message[0..min(message_n, wide)], message_c)
+  if message_n > wide { text(&win, 4, H - 13, message[wide..min(message_n, 2 * wide)], message_c) } else {
+    var t = Text{ b: [0; 160], n: 0 }
+    edit_where(&t)
+    text(&win, 4, H - 13, view(&t), GRAY + 11)
+  }
+  show(0, 0, W, 20)
+  show(0, H - 25, W, 25)
+}
+fn main() {
+  open_window("Atölye", W, H, pixels)
+  ed_code = true
+  edit_place(0, 20, W, H - 45)
+  edit_open("deneme.soz")
+  say("Yaz ve Çalıştır düğmesine bas.", GRAY + 13)
+  edit_draw()
+  bar()
+  var e: Event
+  while true {
+    wait(&e, -1)
+    track(&e)
+    match e.kind {
+      Ev.key => {
+        if e.key == K_CTRL + K_ENTER { run() } else { edit_key(e.key) }
+        edit_draw()
+      }
+      Ev.wheel => {
+        edit_wheel(e.key)
+        edit_draw()
+      }
+      Ev.down => {
+        if e.y >= ed_y && e.y < ed_y + ed_h {
+          edit_click(e.x, e.y)
+          edit_draw()
+        }
+      }
+      Ev.disk => {
+        if working {
+          working = false
+          if e.key == 1 {
+            say("Çalışıyor", GREEN + 13)
+            start("deneme")
+          } else {
+            message_n = max(read_file("hata.txt", message), 0)
+            message_c = RED + 13
+          }
+        }
+      }
+      else => { }
+    }
+    bar()
+  }
+}

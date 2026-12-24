@@ -1,0 +1,335 @@
+// Avlu: starts the machine, shares the processor between programs and answers their requests.
+use gfx
+use icons
+use files
+use windows
+extern fn sleep()
+extern fn irqs_wanted(mask: i32)
+extern fn fence_in(from: i32, to: i32)
+extern fn came_from() -> i32
+
+const SLOT = 0x80000
+const SLOTS = 14
+const STACK = 0x4000
+const FRAME = 250000
+const SLICE = 50000
+
+enum State { free, ready, waiting }
+struct Event { kind: i32, x: i32, y: i32, key: i32 }
+struct Proc {
+  regs: [32]i32, state: State, base: i32, name: [16]u8, name_n: i32,
+  queue: [16]Event, first: i32, count: i32, wake: i32, want: *Event, win: i32
+}
+var procs: [SLOTS]Proc
+var current: i32 = 0
+var frames: i32 = 0
+var next_frame: u32 = FRAME as u32
+var failed_file: i32 = 0
+
+fn device(at: i32) -> *i32 { return (0x10000000 + at) as *i32 }
+fn now() -> u32 { return *device(0x1000) as u32 }
+fn log(s: []u8) {
+  for i in 0..s.len { *device(0) = s[i] as i32 }
+}
+// Rings after `ticks`; the counter has a high half that must follow.
+fn ring_after(ticks: i32) {
+  let t = device(0x1000)
+  let low = t[0] as u32
+  let at = low + ticks as u32
+  t[3] = t[1] + (at < low) as i32
+  t[2] = at as i32
+}
+
+fn kernel_start() -> *Proc {
+  log("Avlu\n")
+  files_mount()
+  screen_start()
+  *device(0x3000) = (&screen[0]) as i32
+  ring_after(100)
+  irqs_wanted(0x880)
+  start_program("yilan", "")
+  return next_program()
+}
+
+// ---- programs ----
+fn start_program(file: []u8, arg: []u8) -> i32 {
+  let f = file_find(file)
+  if f < 0 { return -1 }
+  for i in 0..SLOTS {
+    let p = &procs[i]
+    if p.state == State.free {
+      let base = 0x80100000 + i * SLOT
+      let head = (base + STACK) as *i32
+      let room = SLOT - STACK
+      if inodes[f].size > room { return -1 }
+      set(base as *u8, 0, STACK)
+      file_load(f, head as *u8, room)
+      if head[0] != 0x3152525a { return -1 }
+      let size = head[1]
+      if size + head[2] > room { return -1 }
+      set((base + STACK + size) as *u8, 0, head[2])
+      set(&p.regs[0] as *u8, 0, 128)
+      p.regs[0] = base + STACK + 16
+      p.regs[2] = base + STACK
+      // the argument waits at the far end of the stack
+      copy(base as *u8, arg.ptr, arg.len)
+      p.regs[10] = base
+      p.regs[11] = arg.len
+      p.base = base
+      p.state = State.ready
+      p.first = 0
+      p.count = 0
+      p.win = -1
+      p.name_n = min(file.len, 16)
+      copy(&p.name[0], file.ptr, p.name_n)
+      return i
+    }
+  }
+  return -1
+}
+fn stop_program(i: i32) {
+  let p = &procs[i]
+  p.state = State.free
+  if p.win >= 0 { window_close(p.win) }
+  p.win = -1
+  for c in 0..4 { device(0x5000)[c * 4 + 2] = 0 }
+}
+fn next_program() -> *Proc {
+  while true {
+    for k in 1..SLOTS + 1 {
+      let i = (current + k) % SLOTS
+      if procs[i].state == State.ready {
+        current = i
+        fence_in(procs[i].base, procs[i].base + SLOT)
+        return &procs[i]
+      }
+    }
+    sleep()
+    interrupts()
+  }
+}
+
+// ---- events ----
+fn send(i: i32, kind: i32, x: i32, y: i32, key: i32) {
+  if i < 0 || procs[i].state == State.free { return }
+  let p = &procs[i]
+  if p.count > 0 && kind == 4 {
+    let last = &p.queue[(p.first + p.count - 1) & 15]
+    if last.kind == 4 {
+      last.x = x
+      last.y = y
+      return
+    }
+  }
+  if p.count == 16 { return }
+  p.queue[(p.first + p.count) & 15] = Event{ kind, x, y, key }
+  p.count += 1
+  deliver(p)
+}
+// Hands the oldest event to a program that is waiting for one.
+fn deliver(p: *Proc) {
+  if p.state != State.waiting { return }
+  if p.count > 0 {
+    *p.want = p.queue[p.first]
+    p.first = (p.first + 1) & 15
+    p.count -= 1
+    p.regs[10] = 1
+    p.state = State.ready
+  } else if p.wake >= 0 && frames - p.wake >= 0 {
+    *p.want = Event{ kind: 0, x: 0, y: 0, key: 0 }
+    p.regs[10] = 0
+    p.state = State.ready
+  }
+}
+
+// ---- interrupts ----
+fn interrupts() {
+  let box_in = device(0x2000)
+  while box_in[1] > 0 { input(box_in[0]) }
+  let t = now()
+  if (t - next_frame) as i32 >= 0 {
+    next_frame += FRAME as u32
+    frames += 1
+    screen_frame(frames)
+    for i in 0..SLOTS { deliver(&procs[i]) }
+  }
+  let left = (next_frame - now()) as i32
+  ring_after(clamp(left, 1, SLICE))
+}
+fn input(e: i32) {
+  let kind = e >> 24
+  let x = e >> 12 & 0xfff
+  let y = e & 0xfff
+  match kind {
+    1, 2 => {
+      let w = window_front()
+      if w >= 0 { send(windows[w].owner, kind, 0, 0, e & 0xffff) }
+    }
+    3 => pointer_move(x, y)
+    4 => pointer_down(x, y)
+    5 => pointer_up(x, y)
+    6 => {
+      let w = window_front()
+      if w >= 0 { send(windows[w].owner, 7, 0, 0, (e << 16) >> 16) }
+    }
+    7 => {
+      files_mount()
+      for i in 0..SLOTS { send(i, 10, 0, 0, e & 0xffff) }
+    }
+    else => { }
+  }
+}
+
+fn kernel_trap(cause: i32, value: i32) -> *Proc {
+  if came_from() == 3 {
+    // the kernel itself broke a rule; nothing can be trusted any more
+    log("kernel fault\n")
+    *device(4) = 3
+  }
+  let p = &procs[current]
+  if cause < 0 {
+    interrupts()
+    return next_program()
+  }
+  if cause == 8 {
+    p.regs[0] += 4
+    request(p)
+    if p.state == State.ready { return p }
+    return next_program()
+  }
+  // The program broke a rule: tell the log, close it, go on with the others.
+  var t = Text{ b: [0; 160], n: 0 }
+  put(&t, "stopped ")
+  put(&t, p.name[0..p.name_n])
+  put(&t, " cause ")
+  put_num(&t, cause)
+  put(&t, " at ")
+  put_num(&t, p.regs[0] - p.base - STACK - 16)
+  put(&t, " value ")
+  put_num(&t, value)
+  put(&t, "\n")
+  log(view(&t))
+  stop_program(current)
+  return next_program()
+}
+
+// ---- requests ----
+// A program may only name memory of its own.
+fn owns(p: *Proc, at: i32, n: i32) -> bool {
+  let off = at - p.base
+  return off >= 0 && n >= 0 && off <= SLOT && n <= SLOT - off
+}
+struct FileReq { name: []u8, data: []u8 }
+struct WinReq { w: i32, h: i32, title: []u8, surf: *u8 }
+struct Entry { name: [28]u8, name_n: i32, size: i32 }
+fn request(p: *Proc) {
+  let a = p.regs[10]
+  let b = p.regs[11]
+  let c = p.regs[12]
+  let r = &p.regs[10]
+  *r = -1
+  match p.regs[17] {
+    0 => stop_program(current)
+    1 => {
+      let n = b & 0xffff
+      let m = b >> 16 & 0xff
+      if owns(p, a, n) && (m == 0 || owns(p, c, m)) { *r = start_program((a as *u8)[0..n], (c as *u8)[0..m]) }
+    }
+    2 => {
+      if !owns(p, a, 16) { return }
+      p.want = a as *Event
+      p.wake = -1
+      if b >= 0 { p.wake = frames + b }
+      p.state = State.waiting
+      deliver(p)
+    }
+    3 => {
+      if !owns(p, a, sizeof(WinReq)) || p.win >= 0 { return }
+      let q = a as *WinReq
+      if q.w < 8 || q.h < 8 || q.w > 480 || q.h > 270 { return }
+      if !owns(p, q.surf as i32, q.w * q.h) || !owns(p, q.title.ptr as i32, q.title.len) { return }
+      p.win = window_open(current, q.w, q.h, q.surf, q.title)
+      *r = p.win
+    }
+    4 => {
+      if p.win >= 0 { window_dirty(p.win, a >> 16, a & 0xffff, b >> 16, b & 0xffff) }
+      *r = 0
+    }
+    5 => {
+      if p.win >= 0 && owns(p, a, b) { window_title(p.win, (a as *u8)[0..b]) }
+      *r = 0
+    }
+    6 => *r = frames
+    7 => *r = (*device(0x3004) + frames / 60) % 86400
+    8 => {
+      let q = file_request(p, a)
+      if q != null {
+        let f = file_find(q.name)
+        if f >= 0 { *r = file_load(f, q.data.ptr, q.data.len) }
+      }
+    }
+    9 => {
+      let q = file_request(p, a)
+      if q != null { *r = file_save(q.name, q.data) }
+    }
+    10 => {
+      if owns(p, a, b) { *r = file_delete((a as *u8)[0..b]) }
+    }
+    11 => {
+      if !owns(p, b, sizeof(Entry)) || a < 0 || a >= FILES { return }
+      let e = b as *Entry
+      let n = &inodes[a]
+      e.name = n.name
+      e.name_n = n.name_n as i32
+      e.size = n.size
+      *r = n.name_n as i32
+    }
+    12 => {
+      let s = &device(0x5000)[(a & 3) * 4]
+      s[0] = b
+      s[1] = c >> 8
+      s[2] = c & 255
+      *r = 0
+    }
+    13 => {
+      if owns(p, a, b) { log((a as *u8)[0..b]) }
+      *r = 0
+    }
+    14 => *r = now() as i32
+    15 => {
+      if a >= 0 && a < SLOTS && procs[a].state != State.free && owns(p, b, 16) {
+        copy(b as *u8, &procs[a].name[0], 16)
+        *r = procs[a].name_n
+      }
+    }
+    16 => {
+      if a >= 0 && a < SLOTS && procs[a].state != State.free {
+        stop_program(a)
+        *r = 0
+      }
+    }
+    17 => {
+      *device(4 * 2) = a
+      *r = 0
+    }
+    else => { }
+  }
+}
+fn file_request(p: *Proc, a: i32) -> *FileReq {
+  if !owns(p, a, sizeof(FileReq)) { return null }
+  let q = a as *FileReq
+  if !owns(p, q.name.ptr as i32, q.name.len) || !owns(p, q.data.ptr as i32, q.data.len) { return null }
+  return q
+}
+// Called by the desktop when an icon is pressed: bring the program forward or start it.
+fn launch(i: i32) {
+  let file = program_file(i)
+  for k in 0..SLOTS {
+    let p = &procs[k]
+    if p.state != State.free && equal(p.name[0..p.name_n], file) && p.win >= 0 {
+      window_raise(p.win)
+      return
+    }
+  }
+  start_program(file, "")
+}

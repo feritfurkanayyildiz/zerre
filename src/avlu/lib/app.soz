@@ -1,0 +1,92 @@
+// What a program needs to live on the desktop: a window, events, files and sound.
+use gfx
+extern fn sys(n: i32, a: i32, b: i32, c: i32) -> i32
+
+enum Ev { none, key, keyup, unused, move, down, up, wheel, close, redraw, disk }
+struct Event { kind: Ev, x: i32, y: i32, key: i32 }
+struct WinReq { w: i32, h: i32, title: []u8, surf: *u8 }
+struct FileReq { name: []u8, data: []u8 }
+struct Entry { name: [28]u8, name_n: i32, size: i32 }
+const K_UP = 1
+const K_DOWN = 2
+const K_LEFT = 3
+const K_RIGHT = 4
+const K_BACK = 8
+const K_TAB = 9
+const K_ENTER = 13
+const K_HOME = 14
+const K_END = 15
+const K_PGUP = 16
+const K_PGDN = 17
+const K_ESC = 27
+const K_DEL = 127
+const K_CTRL = 256
+const K_SHIFT = 512
+
+var win: Surf
+
+fn exit() { sys(0, 0, 0, 0) }
+fn open_window(title: []u8, w: i32, h: i32, pixels: []u8) {
+  surface(&win, pixels.ptr, w, h)
+  var q = WinReq{ w, h, title, surf: pixels.ptr }
+  sys(3, &q as i32, 0, 0)
+}
+fn show(x: i32, y: i32, w: i32, h: i32) { sys(4, max(x, 0) << 16 | max(y, 0), w << 16 | h, 0) }
+fn show_all() { show(0, 0, win.w, win.h) }
+fn rename_window(t: []u8) { sys(5, t.ptr as i32, t.len, 0) }
+// Waits for the next event, at most `limit` frames (-1: as long as it takes). Closing the window ends the program.
+fn wait(e: *Event, limit: i32) -> bool {
+  let got = sys(2, e as i32, limit, 0) != 0
+  if got && e.kind == Ev.close { exit() }
+  return got
+}
+fn frame_no() -> i32 { return sys(6, 0, 0, 0) }
+fn clock() -> i32 { return sys(7, 0, 0, 0) }
+fn ticks() -> i32 { return sys(14, 0, 0, 0) }
+fn print(s: []u8) { sys(13, s.ptr as i32, s.len, 0) }
+fn start(file: []u8) -> i32 { return sys(1, file.ptr as i32, file.len, 0) }
+// The argument travels in the upper half of the length.
+fn start_with(file: []u8, arg: []u8) -> i32 { return sys(1, file.ptr as i32, file.len | arg.len << 16, arg.ptr as i32) }
+fn read_file(name: []u8, to: []u8) -> i32 {
+  var q = FileReq{ name, data: to }
+  return sys(8, &q as i32, 0, 0)
+}
+fn write_file(name: []u8, data: []u8) -> i32 {
+  var q = FileReq{ name, data }
+  return sys(9, &q as i32, 0, 0)
+}
+fn delete_file(name: []u8) -> i32 { return sys(10, name.ptr as i32, name.len, 0) }
+fn file_entry(i: i32, e: *Entry) -> bool { return sys(11, i, e as i32, 0) > 0 }
+// wave: 0 soft, 1 bright, 2 hollow, 3 noise. Loudness goes from 0 to 15.
+fn tone(ch: i32, hz: i32, wave: i32, loud: i32) { sys(12, ch, hz, wave << 8 | loud) }
+
+// ---- small interface pieces ----
+struct Pointer { x: i32, y: i32, down: bool, clicked: bool }
+var ptr_now: Pointer
+fn track(e: *Event) {
+  ptr_now.clicked = false
+  if e.kind == Ev.move || e.kind == Ev.down || e.kind == Ev.up {
+    ptr_now.x = e.x
+    ptr_now.y = e.y
+  }
+  if e.kind == Ev.down {
+    ptr_now.down = true
+    ptr_now.clicked = true
+  }
+  if e.kind == Ev.up { ptr_now.down = false }
+}
+fn inside(x: i32, y: i32, w: i32, h: i32) -> bool {
+  return ptr_now.x >= x && ptr_now.x < x + w && ptr_now.y >= y && ptr_now.y < y + h
+}
+// Draws a button and tells whether it was pressed just now.
+//? tr: "{label}" düğmesi çizildi
+//? en: The button "{label}" was drawn
+fn button(x: i32, y: i32, w: i32, label: []u8, c: i32) -> bool {
+  let over = inside(x, y, w, 16)
+  var shade = 6
+  if over { shade = 8 }
+  box(&win, x, y, w, 16, c + shade)
+  fill(&win, x + 1, y, w - 2, 1, c + shade + 3)
+  text_mid(&win, x, y + 2, w, label, WHITE)
+  return over && ptr_now.clicked
+}

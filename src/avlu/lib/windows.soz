@@ -1,0 +1,366 @@
+// The desktop: background, windows, the row of icons and the pointer.
+// Only the rectangles that changed are drawn again, because every frame has a budget.
+use gfx
+use icons
+const SCREEN_W = 480
+const SCREEN_H = 270
+const TITLE = 14
+const EDGE = 2
+const DOCK_W = 236
+const DOCK_H = 24
+const DOCK_X = 122
+const DOCK_Y = 244
+const WINDOWS = 14
+const NEAR = 24
+
+struct Window { used: bool, owner: i32, x: i32, y: i32, w: i32, h: i32, surf: *u8, title: [28]u8, title_n: i32 }
+struct Rect { x0: i32, y0: i32, x1: i32, y1: i32 }
+var windows: [WINDOWS]Window
+var order: [WINDOWS]i32
+var shown: i32 = 0
+var opened: i32 = 0
+var screen: [129600]u8
+var wall: [129600]u8
+var view_on_screen: Surf
+var dirty: [NEAR]Rect
+var dirty_n: i32 = 0
+var mouse_x: i32 = 240
+var mouse_y: i32 = 120
+var held: i32 = -1
+var drag_x: i32 = 0
+var drag_y: i32 = 0
+var pressed_in: i32 = -1
+var over_icon: i32 = -1
+var clock_shown: i32 = -1
+
+fn screen_start() {
+  paint_wall()
+  surface(&view_on_screen, &screen[0], SCREEN_W, SCREEN_H)
+  touch(0, 0, SCREEN_W, SCREEN_H)
+}
+// Night sky over hills, with a woven band at the bottom.
+//? tr: Masaüstünün resmi açılışta bir kez çizildi
+//? en: The picture of the desktop was painted once, at the start
+fn paint_wall() {
+  var s: Surf
+  surface(&s, &wall[0], SCREEN_W, SCREEN_H)
+  for y in 0..SCREEN_H {
+    let v = y * 9
+    for x in 0..SCREEN_W {
+      // two neighbouring shades mixed dot by dot make a smooth sky
+      let mix = (x * 3 + y * 5 & 7) * 24
+      let shade = (v + mix) / 192
+      var c = INDIGO + 2 + shade
+      if shade > 5 { c = VIOLET + shade - 2 }
+      if shade > 8 { c = PINK + shade - 3 }
+      wall[y * SCREEN_W + x] = c as u8
+    }
+  }
+  seed(7)
+  for i in 0..70 { dot(&s, rand(SCREEN_W), rand(120), GRAY + 9 + rand(7)) }
+  disc(&s, 396, 46, 17, YELLOW + 13)
+  disc(&s, 389, 41, 15, INDIGO + 4)
+  hill(&s, 150, 46, 5, VIOLET + 3)
+  hill(&s, 182, 30, 3, INDIGO + 3)
+  hill(&s, 212, 18, 7, TEAL + 3)
+  // the band: diamonds inside diamonds
+  fill(&s, 0, 238, SCREEN_W, 32, RED + 4)
+  fill(&s, 0, 236, SCREEN_W, 2, AMBER + 9)
+  for y in 0..32 {
+    for x in 0..SCREEN_W {
+      let d = abs(x % 32 - 16) + abs(y - 16)
+      var c = -1
+      if d < 15 { c = AMBER + 8 }
+      if d < 12 { c = TEAL + 6 }
+      if d < 8 { c = RED + 7 }
+      if d < 4 { c = YELLOW + 12 }
+      if c >= 0 { wall[(238 + y) * SCREEN_W + x] = c as u8 }
+    }
+  }
+}
+fn hill(s: *Surf, base: i32, height: i32, step: i32, c: i32) {
+  var y = base
+  var goal = base
+  for x in 0..SCREEN_W {
+    if x % 24 == 0 { goal = base + rand(height) - height / 2 }
+    if x % step == 0 {
+      if y < goal { y += 1 }
+      if y > goal { y -= 1 }
+    }
+    fill(s, x, y, 1, SCREEN_H - y, c)
+  }
+}
+
+// ---- what has to be drawn again ----
+fn touch(x: i32, y: i32, w: i32, h: i32) {
+  let r = Rect{ x0: max(x, 0) & -4, y0: max(y, 0), x1: min(x + w + 3 & -4, SCREEN_W), y1: min(y + h, SCREEN_H) }
+  if r.x0 >= r.x1 || r.y0 >= r.y1 { return }
+  for i in 0..dirty_n {
+    let d = &dirty[i]
+    if r.x0 <= d.x1 && r.x1 >= d.x0 && r.y0 <= d.y1 && r.y1 >= d.y0 {
+      join(d, &r)
+      return
+    }
+  }
+  if dirty_n == NEAR {
+    join(&dirty[0], &r)
+    return
+  }
+  dirty[dirty_n] = r
+  dirty_n += 1
+}
+fn join(d: *Rect, r: *Rect) {
+  *d = Rect{ x0: min(d.x0, r.x0), y0: min(d.y0, r.y0), x1: max(d.x1, r.x1), y1: max(d.y1, r.y1) }
+}
+fn touch_window(i: i32) {
+  let w = &windows[i]
+  touch(w.x - EDGE, w.y - TITLE, w.w + 2 * EDGE, w.h + TITLE + EDGE)
+}
+
+// ---- drawing ----
+fn screen_frame(n: i32) {
+  let minute = (*(0x10003004 as *i32) + n / 60) / 60 % 1440
+  if minute != clock_shown {
+    clock_shown = minute
+    touch(SCREEN_W - 44, DOCK_Y + 4, 40, 16)
+  }
+  for i in 0..dirty_n { compose(&dirty[i]) }
+  dirty_n = 0
+}
+fn compose(r: *Rect) {
+  let s = &view_on_screen
+  s.x0 = r.x0
+  s.y0 = r.y0
+  s.x1 = r.x1
+  s.y1 = r.y1
+  // start at the highest window that hides everything below it
+  var from = 0
+  for k in 0..shown {
+    let w = &windows[order[k]]
+    if w.x <= r.x0 && w.y <= r.y0 && w.x + w.w >= r.x1 && w.y + w.h >= r.y1 { from = k + 1 }
+  }
+  if from == 0 {
+    //? tr: Burada açık pencere yok, masaüstünün resmi görünüyor
+    //? en: No window is open here, so the picture of the desktop shows
+    for y in r.y0..r.y1 { copy(&screen[y * SCREEN_W + r.x0], &wall[y * SCREEN_W + r.x0], r.x1 - r.x0) }
+  }
+  for k in max(from - 1, 0)..shown { draw_window(s, order[k], k == shown - 1) }
+  if r.y1 > DOCK_Y { draw_dock(s) }
+  if mouse_x < r.x1 && mouse_x + 12 > r.x0 && mouse_y < r.y1 && mouse_y + 16 > r.y0 { draw_pointer(s) }
+}
+fn draw_window(s: *Surf, i: i32, front: bool) {
+  let w = &windows[i]
+  if w.x - EDGE >= s.x1 || w.x + w.w + EDGE <= s.x0 || w.y - TITLE >= s.y1 || w.y + w.h + EDGE <= s.y0 { return }
+  let x0 = max(w.x, s.x0)
+  let x1 = min(w.x + w.w, s.x1)
+  //? tr: Bu noktada en üstte {w.title} penceresi var
+  //? en: The window on top at this point is {w.title}
+  for y in max(w.y, s.y0)..min(w.y + w.h, s.y1) {
+    if x0 < x1 { copy(&screen[y * SCREEN_W + x0], &w.surf[(y - w.y) * w.w + x0 - w.x], x1 - x0) }
+  }
+  if s.x0 >= w.x && s.x1 <= w.x + w.w && s.y0 >= w.y && s.y1 <= w.y + w.h { return }
+  draw_frame(s, w, front)
+}
+//? tr: {w.title} penceresinin çerçevesi çizildi
+//? en: The frame of the window {w.title} was drawn
+fn draw_frame(s: *Surf, w: *Window, front: bool) {
+  var c = GRAY + 5
+  var ink_c = GRAY + 11
+  if front {
+    c = TEAL + 6
+    ink_c = WHITE
+  }
+  let x = w.x - EDGE
+  let y = w.y - TITLE
+  let full = w.w + 2 * EDGE
+  fill(s, x + 1, y, full - 2, 1, c + 2)
+  fill(s, x, y + 1, full, TITLE - 1, c)
+  fill(s, x, w.y, EDGE, w.h, c)
+  fill(s, w.x + w.w, w.y, EDGE, w.h, c)
+  fill(s, x, w.y + w.h, full, EDGE, c - 1)
+  text(s, x + 6, y + 1, w.title[0..w.title_n], ink_c)
+  let bx = w.x + w.w - 10
+  box(s, bx, y + 3, 9, 9, RED + 8)
+  line(s, bx + 2, y + 5, bx + 6, y + 9, WHITE)
+  line(s, bx + 6, y + 5, bx + 2, y + 9, WHITE)
+}
+//? tr: Alttaki program çubuğu çizildi
+//? en: The row of programs at the bottom was drawn
+fn draw_dock(s: *Surf) {
+  box(s, DOCK_X, DOCK_Y, DOCK_W, DOCK_H, INDIGO + 3)
+  fill(s, DOCK_X + 1, DOCK_Y + 1, DOCK_W - 2, 1, INDIGO + 6)
+  if s.x0 >= DOCK_X + DOCK_W && s.x1 <= SCREEN_W - 44 || s.x1 <= DOCK_X { return }
+  for i in 0..PROGRAMS {
+    let x = DOCK_X + 6 + i * 29
+    if i == over_icon { box(s, x - 3, DOCK_Y + 2, 22, 20, INDIGO + 6) }
+    picture(s, x, DOCK_Y + 4, 16, program_icon(i))
+  }
+  if s.x1 > SCREEN_W - 44 {
+    var t = Text{ b: [0; 160], n: 0 }
+    put_two(&t, clock_shown / 60)
+    put(&t, ":")
+    put_two(&t, clock_shown % 60)
+    box(s, SCREEN_W - 40, DOCK_Y + 5, 36, 14, INDIGO + 3)
+    text(s, SCREEN_W - 37, DOCK_Y + 6, view(&t), YELLOW + 13)
+  }
+}
+//? tr: İmleç buraya çizildi: {mouse_x}, {mouse_y}
+//? en: The pointer was drawn here: {mouse_x}, {mouse_y}
+fn draw_pointer(s: *Surf) {
+  picture(s, mouse_x, mouse_y, 12,
+    "k..........."
+    "kk.........."
+    "kwk........."
+    "kwwk........"
+    "kwwwk......."
+    "kwwwwk......"
+    "kwwwwwk....."
+    "kwwwwwwk...."
+    "kwwwwwwwk..."
+    "kwwwwwkkkk.."
+    "kwwkwwk....."
+    "kwk.kwwk...."
+    "kk..kwwk...."
+    ".....kwwk..."
+    ".....kkk....")
+}
+
+// ---- windows ----
+//? tr: {title} penceresi açıldı
+//? en: The window {title} was opened
+fn window_open(owner: i32, w: i32, h: i32, surf: *u8, title: []u8) -> i32 {
+  for i in 0..WINDOWS {
+    if !windows[i].used {
+      let x = (SCREEN_W - w) / 2 + (opened % 5 - 2) * 28 & -4
+      let y = (DOCK_Y - h - TITLE) / 2 + TITLE + (opened % 3 - 1) * 8
+      opened += 1
+      windows[i] = Window{ used: true, owner, x: max(x, 4), y: max(y, TITLE), w: w & -4, h, surf, title: [0; 28], title_n: 0 }
+      window_title(i, title)
+      order[shown] = i
+      shown += 1
+      if shown > 1 { touch_window(order[shown - 2]) }
+      touch_window(i)
+      return i
+    }
+  }
+  return -1
+}
+fn window_title(i: i32, title: []u8) {
+  let w = &windows[i]
+  w.title_n = min(title.len, min(28, (w.w - 18) / LETTER_W))
+  copy(&w.title[0], title.ptr, w.title_n)
+  touch(w.x, w.y - TITLE, w.w, TITLE)
+}
+fn window_close(i: i32) {
+  touch_window(i)
+  windows[i].used = false
+  var k = 0
+  for j in 0..shown {
+    if order[j] != i {
+      order[k] = order[j]
+      k += 1
+    }
+  }
+  shown = k
+  if shown > 0 { touch_window(order[shown - 1]) }
+  if held == i { held = -1 }
+  if pressed_in == i { pressed_in = -1 }
+}
+fn window_front() -> i32 {
+  if shown == 0 { return -1 }
+  return order[shown - 1]
+}
+fn window_raise(i: i32) {
+  if window_front() == i { return }
+  touch_window(window_front())
+  var k = 0
+  for j in 0..shown {
+    if order[j] != i {
+      order[k] = order[j]
+      k += 1
+    }
+  }
+  order[k] = i
+  touch_window(i)
+}
+fn window_dirty(i: i32, x: i32, y: i32, w: i32, h: i32) {
+  let q = &windows[i]
+  let x0 = clamp(x, 0, q.w)
+  let y0 = clamp(y, 0, q.h)
+  touch(q.x + x0, q.y + y0, min(w, q.w - x0), min(h, q.h - y0))
+}
+fn window_at(x: i32, y: i32) -> i32 {
+  var k = shown - 1
+  while k >= 0 {
+    let w = &windows[order[k]]
+    if x >= w.x - EDGE && x < w.x + w.w + EDGE && y >= w.y - TITLE && y < w.y + w.h + EDGE { return order[k] }
+    k -= 1
+  }
+  return -1
+}
+fn icon_at(x: i32, y: i32) -> i32 {
+  if y < DOCK_Y || x < DOCK_X + 3 { return -1 }
+  let i = (x - DOCK_X - 3) / 29
+  if i < PROGRAMS && (x - DOCK_X - 3) % 29 < 22 { return i }
+  return -1
+}
+
+// ---- the pointer ----
+fn pointer_move(x: i32, y: i32) {
+  touch(mouse_x, mouse_y, 12, 16)
+  mouse_x = min(x, SCREEN_W - 1)
+  mouse_y = min(y, SCREEN_H - 1)
+  touch(mouse_x, mouse_y, 12, 16)
+  if held >= 0 {
+    drag(&windows[held], x, y)
+    return
+  }
+  let icon = icon_at(mouse_x, mouse_y)
+  if icon != over_icon {
+    over_icon = icon
+    touch(DOCK_X, DOCK_Y, DOCK_W, DOCK_H)
+  }
+  var to = pressed_in
+  if to < 0 { to = window_at(mouse_x, mouse_y) }
+  if to >= 0 { send(windows[to].owner, 4, mouse_x - windows[to].x, mouse_y - windows[to].y, 0) }
+}
+//? tr: {w.title} penceresini buraya sürükledin
+//? en: You dragged the window {w.title} here
+fn drag(w: *Window, x: i32, y: i32) {
+  touch_window(held)
+  w.x = clamp(x - drag_x, 8 - w.w, SCREEN_W - 8) & -4
+  w.y = clamp(y - drag_y, TITLE, DOCK_Y - 2)
+  touch_window(held)
+}
+fn pointer_down(x: i32, y: i32) {
+  pointer_move(x, y)
+  let i = window_at(mouse_x, mouse_y)
+  if i < 0 {
+    let icon = icon_at(mouse_x, mouse_y)
+    if icon >= 0 { launch(icon) }
+    return
+  }
+  window_raise(i)
+  let w = &windows[i]
+  if y < w.y {
+    if x >= w.x + w.w - 12 {
+      send(w.owner, 8, 0, 0, 0)
+      return
+    }
+    held = i
+    drag_x = x - w.x
+    drag_y = y - w.y
+    return
+  }
+  pressed_in = i
+  send(w.owner, 5, x - w.x, y - w.y, 0)
+}
+fn pointer_up(x: i32, y: i32) {
+  pointer_move(x, y)
+  held = -1
+  if pressed_in >= 0 {
+    let w = &windows[pressed_in]
+    send(w.owner, 6, x - w.x, y - w.y, 0)
+  }
+  pressed_in = -1
+}

@@ -1,0 +1,170 @@
+// Boya: drawing, with a mirror that turns every stroke into a kilim.
+use app
+const CW = 200
+const CH = 140
+const LEFT = 56
+const W = 260
+const H = 144
+var pixels: [37440]u8
+var art: [28000]u8
+var canvas: Surf
+var stack: [4000]u16
+var colour: i32 = 0x19
+var size: i32 = 2
+var mirror: bool = true
+var filling: bool = false
+var last_x: i32 = -1
+var last_y: i32 = 0
+var name: Text
+
+fn put_canvas(x0: i32, y0: i32, x1: i32, y1: i32) {
+  let a = clamp(x0, 0, CW)
+  let b = clamp(x1, 0, CW)
+  for y in clamp(y0, 0, CH)..clamp(y1, 0, CH) {
+    if a < b { copy(&pixels[(y + 2) * W + LEFT + 2 + a], &art[y * CW + a], b - a) }
+  }
+  show(LEFT + 2 + a, 2 + y0, b - a, y1 - y0)
+}
+fn blob(x: i32, y: i32) {
+  //? tr: Fırça {x}, {y} noktasına değdi
+  //? en: The brush touched the point {x}, {y}
+  disc(&canvas, x, y, size, colour)
+  if mirror {
+    //? tr: Ayna, {x}, {y} noktasındaki fırça izini dört köşeye çoğalttı
+    //? en: The mirror repeated the brush mark at {x}, {y} in all four corners
+    disc(&canvas, CW - 1 - x, y, size, colour)
+    disc(&canvas, x, CH - 1 - y, size, colour)
+    disc(&canvas, CW - 1 - x, CH - 1 - y, size, colour)
+  }
+}
+fn stroke(x: i32, y: i32) {
+  if last_x < 0 {
+    last_x = x
+    last_y = y
+  }
+  let n = max(max(abs(x - last_x), abs(y - last_y)), 1)
+  for k in 0..n + 1 { blob(last_x + (x - last_x) * k / n, last_y + (y - last_y) * k / n) }
+  let x0 = min(x, last_x) - size - 1
+  let x1 = max(x, last_x) + size + 2
+  let y0 = min(y, last_y) - size - 1
+  let y1 = max(y, last_y) + size + 2
+  put_canvas(x0, y0, x1, y1)
+  if mirror {
+    put_canvas(CW - x1, y0, CW - x0, y1)
+    put_canvas(x0, CH - y1, x1, CH - y0)
+    put_canvas(CW - x1, CH - y1, CW - x0, CH - y0)
+  }
+  last_x = x
+  last_y = y
+}
+// Fills an area of one colour, line by line.
+fn flood(x: i32, y: i32) {
+  let old = art[y * CW + x]
+  if old as i32 == colour { return }
+  var n = 1
+  stack[0] = (y * CW + x) as u16
+  while n > 0 {
+    n -= 1
+    let at = stack[n] as i32
+    if art[at] == old {
+      let row = at / CW * CW
+      var a = at
+      var b = at
+      while a > row && art[a - 1] == old { a -= 1 }
+      while b < row + CW - 1 && art[b + 1] == old { b += 1 }
+      //? tr: Kova bu alanı boyayla doldurdu
+      //? en: The bucket filled this area with paint
+      set(&art[a], colour as u8, b - a + 1)
+      for d in 0..2 {
+        let other = row - CW + d * 2 * CW
+        if other >= 0 && other < CW * CH {
+          var inside_run = false
+          for k in a - row..b - row + 1 {
+            let same = art[other + k] == old
+            if same && !inside_run && n < stack.len {
+              stack[n] = (other + k) as u16
+              n += 1
+            }
+            inside_run = same
+          }
+        }
+      }
+    }
+  }
+  put_canvas(0, 0, CW, CH)
+}
+//? tr: Boya'nın araç kutusu çizildi
+//? en: The tool box of Boya was drawn
+fn tools() {
+  fill(&win, 0, 0, LEFT, H, INDIGO + 3)
+  for i in 0..32 {
+    let c = shade_of(i)
+    fill(&win, 4 + i % 4 * 12, 3 + i / 4 * 9, 11, 8, c)
+    if c == colour { frame(&win, 4 + i % 4 * 12, 3 + i / 4 * 9, 11, 8, WHITE) }
+  }
+  for i in 0..3 {
+    var c = INDIGO + 5
+    if size == 1 + i * 2 { c = TEAL + 7 }
+    box(&win, 4 + i * 16, 78, 15, 15, c)
+    disc(&win, 11 + i * 16, 85, i * 2, WHITE)
+  }
+  var on = INDIGO
+  if mirror { on = TEAL }
+  if button(4, 96, 23, "4x", on) { mirror = !mirror }
+  on = INDIGO
+  if filling { on = TEAL }
+  if button(28, 96, 24, "Dök", on) { filling = !filling }
+  if button(4, 112, 48, "Temizle", RED) {
+    set(&art[0], WHITE - 1, CW * CH)
+    put_canvas(0, 0, CW, CH)
+  }
+  if button(4, 128, 48, "Kaydet", GREEN) { write_file(view(&name), art) }
+  show(0, 0, LEFT, H)
+}
+fn shade_of(i: i32) -> i32 {
+  if i < 4 { return i * 5 }
+  return (i / 4 * 2 + (i & 1) - 1) * 16 + 7 + (i >> 1 & 1) * 4
+}
+//? tr: Boya penceresi açıldı ve tuval hazırlandı
+//? en: The Boya window opened and the canvas was prepared
+fn main(file: []u8) {
+  open_window("Boya", W, H, pixels)
+  surface(&canvas, &art[0], CW, CH)
+  if file.len > 0 { put(&name, file) } else { put(&name, "resim.boya") }
+  fill(&win, LEFT, 0, W - LEFT, H, INDIGO + 5)
+  set(&art[0], WHITE - 1, CW * CH)
+  read_file(view(&name), art)
+  put_canvas(0, 0, CW, CH)
+  tools()
+  show_all()
+  var drawing = false
+  var e: Event
+  while true {
+    wait(&e, -1)
+    track(&e)
+    let x = e.x - LEFT - 2
+    let y = e.y - 2
+    let on = x >= 0 && y >= 0 && x < CW && y < CH
+    if e.kind == Ev.down {
+      if on {
+        if filling { flood(x, y) } else {
+          drawing = true
+          stroke(x, y)
+        }
+      } else {
+        //? tr: Paletten yeni bir renk seçtin
+        //? en: You chose a new colour from the palette
+        if e.y < 75 && e.x >= 4 && e.x < 52 { colour = shade_of(e.y / 9 * 4 + (e.x - 4) / 12) }
+        if e.y >= 78 && e.y < 93 && e.x < 52 { size = 1 + (e.x - 4) / 16 * 2 }
+        tools()
+        ptr_now.clicked = false
+        tools()
+      }
+    }
+    if e.kind == Ev.move && drawing { stroke(clamp(x, 0, CW - 1), clamp(y, 0, CH - 1)) }
+    if e.kind == Ev.up {
+      drawing = false
+      last_x = -1
+    }
+  }
+}

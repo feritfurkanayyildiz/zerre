@@ -1,0 +1,35 @@
+// The finished drawing: cells, wires, supply and the frame with the contact pads, as rectangles in nanometres.
+import { P, HEIGHT, L } from '../cells/tech.js';
+import { drawEmpty } from '../cells/draw.js';
+import { EMPTY } from '../cells/library.js';
+import { extract } from '../cells/check.js';
+const METAL = [L.m2, L.m3, L.m4, L.m5], CUT = [L.v1, L.v2, L.v3, L.v4], M = 140, V = 130;
+export const gridX = (x) => x * P + 300, gridY = (y) => y * P;
+/** Empty cells for every free seat: [type, column, row]. */
+export function fillers(f) { const rows = Array.from({ length: f.R }, () => []), out = []; for (let i = 0; i < f.x.length; i++) rows[f.y[i]].push([f.x[i], f.x[i] + f.w[i]]); rows.forEach((list, r) => { for (const t of f.taps) { list.push([t, t + 2]); out.push(['TAP', t, r]); } list.push([f.W, f.W]); list.sort((a, b) => a[0] - b[0]); let at = 0; for (const [a, b] of list) { for (let left = a - at; left > 0;) { const k = left >= 8 ? 8 : left >= 4 ? 4 : left >= 2 ? 2 : 1; out.push([`FILL${k}`, at, r]); at += k; left -= k; } at = b; } }); return out; }
+/** Moves a cell's drawing to its place; every other row stands on its head. */
+export function placed(shapes, x, r, put) { const dx = x * P, dy = r * HEIGHT, up = r & 1; for (const s of shapes) put(up ? { l: s.l, x0: s.x0 + dx, x1: s.x1 + dx, y0: dy + HEIGHT - s.y1, y1: dy + HEIGHT - s.y0, net: s.net } : { l: s.l, x0: s.x0 + dx, x1: s.x1 + dx, y0: s.y0 + dy, y1: s.y1 + dy, net: s.net }); }
+export function wireShapes({ wires, vias }, put) {
+  for (const [l, x0, y0, x1, y1] of wires) put({ l: METAL[l], x0: gridX(x0) - M, y0: gridY(y0) - M, x1: gridX(x1) + M, y1: gridY(y1) + M });
+  for (const [l, x, y] of vias) { const X = gridX(x), Y = gridY(y); put({ l: CUT[l + 1], x0: X - V, y0: Y - V, x1: X + V, y1: Y + V }); if (l >= 0) put({ l: METAL[l], x0: X - M, y0: Y - M, x1: X + M, y1: Y + M }); put({ l: METAL[l + 1], x0: X - M, y0: Y - M, x1: X + M, y1: Y + M }); }
+}
+export const RING = 6000, SPACE = 3000, PAD = 14000, PADL = 42000, EDGE = SPACE + 2 * (RING + SPACE); // the frame around the core
+/** Supply lines, the double ring and the pads. pads: from the floor plan. */
+export function frame(f, pads, put) {
+  const W = f.W * P, H = f.R * HEIGHT, X = (t) => t * P + 300; for (const t of f.taps) for (const [k, name] of [[0, 'VDD'], [1, 'VSS']]) { const x = X(t + k), out = SPACE + (name === 'VDD' ? RING : 2 * RING + SPACE); put({ l: L.m5, x0: x - M, x1: x + M, y0: -out, y1: H + out, net: name }); for (let r = 0; r <= f.R; r++) if ((r & 1) === (k ? 0 : 1)) for (let l = -1; l < 3; l++) wireShapes({ wires: [], vias: [[l, t + k, r * 9]] }, (s) => put({ ...s, net: name })); for (const [a, b] of [[-out, -out + RING], [H + out - RING, H + out]]) for (let y = a + 500; y < b - 400; y += 700) put({ l: L.v4, x0: x - V, x1: x + V, y0: y - V, y1: y + V, net: name }); }
+  for (const [name, out] of [['VDD', SPACE + RING], ['VSS', SPACE * 2 + RING * 2]]) { for (const [a, b] of [[-out, -out + RING], [H + out - RING, H + out]]) put({ l: L.m4, x0: -out, x1: W + out, y0: a, y1: b, net: name }); for (const [a, b] of [[-out, -out + RING], [W + out - RING, W + out]]) { put({ l: L.m5, x0: a, x1: b, y0: -out, y1: H + out, net: name }); for (const [c, d] of [[-out, -out + RING], [H + out - RING, H + out]]) for (let x = a + 500; x < b - 400; x += 700) for (let y = c + 500; y < d - 400; y += 700) put({ l: L.v4, x0: x - V, x1: x + V, y0: y - V, y1: y + V, net: name }); } }
+  for (const p of pads) { const side = p.side === 'left' || p.side === 'right', c = side ? gridY(p.y) : gridX(p.x), neg = p.side === 'left' || p.side === 'bottom', a = neg ? -EDGE - PADL : (side ? W : H) + EDGE, b = a + PADL, box = (l, u0, u1, v0, v1) => put(side ? { l, x0: u0, x1: u1, y0: v0, y1: v1, net: p.name } : { l, x0: v0, x1: v1, y0: u0, y1: u1, net: p.name }); const end = side ? gridX(p.x) : gridY(p.y); box(side ? L.m2 : L.m3, neg ? a + 1000 : end - M, neg ? end + M : b - 1000, c - M, c + M); for (let l = side ? 0 : 1; l < 4; l++) box(METAL[l], a, b, c - PAD / 2, c + PAD / 2); for (let l = side ? 1 : 2; l < 4; l++) for (let u = a + 1000; u < b - 800; u += 2600) for (let v = c - PAD / 2 + 1000; v < c + PAD / 2 - 800; v += 1500) box(CUT[l], u - V, u + V, v - V, v + V); }
+}
+/** All rectangles of the chip that touch the band y0..y1 (nanometres). `each` gets the rectangle and the cell it came from (or -1). */
+export function chipShapes({ f, nl, drawn, routes }, y0, y1, each) {
+  const inBand = (s, c) => { if (s.y1 >= y0 && s.y0 <= y1) each(s, c); }, empty = Object.fromEntries(EMPTY.map((e) => [e.name, drawEmpty(e)])), r0 = Math.floor(y0 / HEIGHT) - 1, r1 = Math.ceil(y1 / HEIGHT) + 1;
+  nl.cells.forEach((c, i) => { if (f.y[i] >= r0 && f.y[i] <= r1) placed(drawn[c.type].shapes, f.x[i], f.y[i], (s) => inBand(s, i)); }); for (const [t, x, r] of fillers(f)) if (r >= r0 && r <= r1) placed(empty[t].shapes, x, r, (s) => inBand(s, -1)); for (const r of routes) if (r) wireShapes(r, (s) => inBand(s, -1)); frame(f, f.pads, (s) => inBand(s, -1));
+}
+/** Reads the transistors and wires back from the drawing and compares them with the cell list, one by one. */
+export function sameAsNetlist(chip) {
+  const { nl, drawn, f } = chip, shapes = [], owner = new Map(); chipShapes(chip, -Infinity, Infinity, (s, c) => { const q = { l: s.l, x0: s.x0, y0: s.y0, x1: s.x1, y1: s.y1 }; shapes.push(q); if (c >= 0 && s.l === L.poly) owner.set(q, c); if (s.net && c < 0 && s.l === L.m5) (owner.pads ??= []).push([q, s.net]); }); const x = extract(shapes), problems = [], ext = new Map(), exp = new Map(); const pair = (real, want) => { const a = ext.get(real), b = exp.get(want); if (a === undefined && b === undefined) { ext.set(real, want); exp.set(want, real); } else if (a !== want || b !== real) problems.push(`${want} ${a === undefined ? 'is broken in two' : 'touches ' + a}`); };
+  // each kind of cell on its own: which wire of the cell belongs to each end of each transistor
+  const local = {}; for (const t in drawn) { const d = drawn[t], e = extract(d.shapes), names = new Map(); for (const s of d.shapes) if (s.net && s.l === L.m1) names.set(e.part(s), s.net); local[t] = e.fets.map((q) => ['g', 'a', 'b'].map((k) => names.get(q[k]) ?? '#' + q[k])); }
+  const count = new Int32Array(nl.cells.length); for (const q of x.fets) { const i = owner.get(q.of); if (i === undefined) { problems.push('a transistor of no cell'); continue; } const c = nl.cells[i], want = local[c.type][count[i]++]; if (!want) { problems.push(`cell ${i} has too many transistors`); continue; } const name = (n) => (n === 'VDD' || n === 'VSS' ? n : c.pins[n] !== undefined ? c.pins[n] : `${i}${n}`); pair(q.g, name(want[0])); pair(q.a, name(want[1])); pair(q.b, name(want[2])); if (problems.length > 20) break; }
+  nl.cells.forEach((c, i) => { if (count[i] !== local[c.type].length) problems.push(`cell ${i} lost transistors`); }); const pin = new Map([...nl.ins, ...nl.outs].map((p) => [p.name, p.net])); for (const [s, n] of owner.pads) pair(x.part(s), pin.get(n) ?? n); void f; return { problems, transistors: x.fets.length, shapes: shapes.length, wires: exp.size };
+}

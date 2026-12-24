@@ -1,0 +1,43 @@
+// Simulates the finished circuit, cell by cell, one whole clock cycle per call. Damage can be put into any wire.
+// It looks the same from outside as the simulator of the source (get, set, index, mem, files, cycle).
+import { Code, buildModule, instantiate } from '../base/wasm.js';
+import { cellByName } from '../cells/library.js';
+const CHUNK = 350;
+/** How to compute each kind of cell. Only bit 0 of a value counts, so "not" may flip all bits. */
+export const EMIT = {
+  INV: (c, g) => { g('A'); c.const(-1).op('xor'); }, BUF: (c, g) => g('A'), DLY: (c, g) => g('A'), AND2: (c, g) => { g('A'); g('B'); c.op('and'); }, OR2: (c, g) => { g('A'); g('B'); c.op('or'); }, NAND2: (c, g) => { g('A'); g('B'); c.op('and').const(-1).op('xor'); }, NOR2: (c, g) => { g('A'); g('B'); c.op('or').const(-1).op('xor'); },
+  NAND3: (c, g) => { g('A'); g('B'); c.op('and'); g('C'); c.op('and').const(-1).op('xor'); }, NOR3: (c, g) => { g('A'); g('B'); c.op('or'); g('C'); c.op('or').const(-1).op('xor'); }, AOI21: (c, g) => { g('A'); g('B'); c.op('and'); g('C'); c.op('or').const(-1).op('xor'); }, OAI21: (c, g) => { g('A'); g('B'); c.op('or'); g('C'); c.op('and').const(-1).op('xor'); },
+  AOI22: (c, g) => { g('A'); g('B'); c.op('and'); g('C'); g('D'); c.op('and').op('or').const(-1).op('xor'); }, OAI22: (c, g) => { g('A'); g('B'); c.op('or'); g('C'); g('D'); c.op('or').op('and').const(-1).op('xor'); }, XOR2: (c, g) => { g('A'); g('B'); c.op('xor'); }, XNOR2: (c, g) => { g('A'); g('B'); c.op('xor').const(-1).op('xor'); }, MUX2: (c, g) => { g('A'); g('S'); c.op('and'); g('B'); g('S'); c.const(-1).op('xor').op('and').op('or'); },
+};
+export const baseName = (t) => t.replace(/^(INV|BUF)\d+$/, '$1').replace(/X2$/, '');
+/** Cells in an order in which every input is known first. Flip-flops and register bits are left out. */
+export function gateOrder(nl) { const st = new Uint8Array(nl.cells.length), out = [], isGate = (i) => cellByName[nl.cells[i].type].fn; for (let r = 0; r < nl.cells.length; r++) { if (!isGate(r) || st[r]) continue; const stack = [[r, 0]]; while (stack.length) { const top = stack.at(-1), c = nl.cells[top[0]], pins = cellByName[c.type].pins; if (top[1] === 0) st[top[0]] = 1; if (top[1] < pins.length) { const f = nl.nets[c.pins[pins[top[1]++]]].from; if (f >= 0 && isGate(f)) { if (st[f] === 1) throw new Error('loop of cells'); if (!st[f]) stack.push([f, 0]); } } else { st[top[0]] = 2; out.push(top[0]); stack.pop(); } } } return out; }
+export class GateSim {
+  /** faults: { net, value } for a whole wire, { cell, pin, value } for one end of it. */
+  constructor(nl, net, faults = []) {
+    this.nl = nl; this.at = new Map(); let top = 0; const place = (k) => { this.at.set(k, top); top += 4; }; for (const i of net.inputs) place('in ' + i.name); for (const o of net.outputs) place('out ' + o.name); for (const r of net.regs) place(r.name); this.files = net.macros.map(() => { const f = top; top += 128; return f; }); const next = net.regs.map(() => { const f = top; top += 4; return f; });
+    const wire = top; top += 4 * nl.nets.length; this.wires = wire >> 2; const stuck = new Map(), ends = new Map(); for (const f of faults) if (f.net !== undefined) stuck.set(f.net, f.value ? -1 : 0); else ends.set(f.cell + f.pin, f.value ? -1 : 0);
+    const funcs = []; let c = new Code(), local = new Map(); const flush = () => { if (c.b.length) funcs.push({ params: 0, results: 0, locals: local.size, code: c }); c = new Code(); local = new Map(); }; const get = (n) => { if (stuck.has(n)) c.const(stuck.get(n)); else if (local.has(n)) c.get(local.get(n)); else c.const(0).load(wire + 4 * n); }, pin = (i, p) => { const k = ends.get(i + p); if (k !== undefined) c.const(k); else get(nl.cells[i].pins[p]); };
+    // spread the words of inputs, registers and the two read ports onto the wires
+    const spread = (name, w, off) => { for (let b = 0; b < w; b++) { const n = nl.names.get(`${name}[${b}]`); if (n === undefined) continue; c.const(0); c.const(0).load(off); if (b) c.const(b).op('shr_u'); c.store(wire + 4 * n); } }; for (const i of net.inputs) spread('in ' + i.name, i.w, this.at.get('in ' + i.name)); for (const r of net.regs) spread(r.name, r.w, this.at.get(r.name)); { const n = nl.names.get('clk'); c.const(0).const(0).store(wire + 4 * n); } flush();
+    // the read ports depend on gates (the address), and gates depend on them: read each port once its address lines are known
+    const order = gateOrder(nl), ports = []; net.macros.forEach((m, k) => { for (const [p, line, q] of [['a', 'E', 'QA'], ['b', 'F', 'QB']]) ports.push({ k, p, line, q, rows: Array.from({ length: 32 }, (_, r) => nl.names.get(`file${k}.${line}p[${r}]`)), done: false }); });
+    const rowsOf = (k) => { const rows = Array.from({ length: 32 }, () => []); nl.cells.forEach((q, i) => { const m = /^file(\d+)\[(\d+)\]\[(\d+)\]$/.exec(q.name); if (m && +m[1] === k) rows[+m[2]][+m[3]] = i; }); return rows; }, rows = net.macros.map((_, k) => rowsOf(k)); const cutMask = (k, r, pins) => { let m = 0; for (let b = 0; b < 32; b++) for (const p of pins) if (ends.has(rows[k][r][b] + p)) m |= 1 << b; return m; };
+    const early = []; { const seen = new Uint8Array(nl.nets.length), st = ports.flatMap((p) => p.rows); const need = new Set(); while (st.length) { const n = st.pop(); if (seen[n]) continue; seen[n] = 1; const f = nl.nets[n].from; if (f < 0 || !cellByName[nl.cells[f].type].fn) { if (/^file\d+\.[ab]\[/.test(nl.nets[n].name ?? '')) throw new Error('a read address depends on read data'); continue; } need.add(f); for (const p of cellByName[nl.cells[f].type].pins) st.push(nl.cells[f].pins[p]); } for (const i of order) if (need.has(i)) early.push(i); this.early = need; }
+    const gate = (i, k) => { const q = nl.cells[i], cell = cellByName[q.type], y = q.pins[cell.out]; c.const(0); EMIT[baseName(q.type)](c, (p) => pin(i, p)); const l = local.size; local.set(y, l); c.tee(l); c.store(wire + 4 * y); if (k % CHUNK === CHUNK - 1) flush(); };
+    early.forEach(gate); flush(); for (const p of ports) { const off = top; top += 4; c.const(0); c.const(0); for (let r = 0; r < 32; r++) { c.const(0); get(p.rows[r]); c.const(1).op('and').op('sub'); c.const(0).load(this.files[p.k] + 4 * r); const m = cutMask(p.k, r, p.p === 'a' ? ['E', 'QA'] : ['F', 'QB']); if (m) c.const(~m).op('and'); c.op('and').op('or'); } c.store(off); spread(`file${p.k}.${p.p}`, 32, off); flush(); }
+    order.filter((i) => !this.early.has(i)).forEach(gate); flush();
+    // gather outputs and the next state, then let the clock tick
+    const gather = (w, ofBit, off) => { c.const(0); c.const(0); for (let b = 0; b < w; b++) { if (!ofBit(b)) continue; c.const(1).op('and'); if (b) c.const(b).op('shl'); c.op('or'); } c.store(off); }; const outs = new Map(nl.outs.map((o) => [o.name, o.net])), flops = new Map(); nl.cells.forEach((q, i) => { if (q.type === 'DFF') flops.set(q.name, i); });
+    for (const o of net.outputs) { gather(o.w ?? net.nodes[o.n].w, (b) => { const n = outs.get(`${o.name}[${b}]`); if (n === undefined) return false; get(n); return true; }, this.at.get('out ' + o.name)); } flush();
+    net.regs.forEach((r, k) => { gather(r.w, (b) => { const i = flops.get(`${r.name}[${b}]`); if (i === undefined) return false; pin(i, 'D'); return true; }, next[k]); if (k % 20 === 19) flush(); }); flush();
+    net.macros.forEach((m, k) => { const data = top; top += 4; const D = Array.from({ length: 32 }, (_, b) => nl.cells[rows[k][1][b]].pins.D); gather(32, (b) => { get(D[b]); return true; }, data); for (let r = 1; r < 32; r++) { const off = this.files[k] + 4 * r, hold = cutMask(k, r, ['W']), zero = cutMask(k, r, ['D']); get(nl.cells[rows[k][r][0]].pins.W); c.const(1).op('and').if(); c.const(0); c.const(0).load(data); if (zero) c.const(~zero).op('and'); if (hold) { c.const(~hold).op('and'); c.const(0).load(off).const(hold).op('and').op('or'); } c.store(off); c.op('end'); } flush(); });
+    net.regs.forEach((r, k) => { c.const(0); c.const(0).load(next[k]); c.store(this.at.get(r.name)); }); flush();
+    const all = new Code(); funcs.forEach((_, i) => all.call(i)); funcs.push({ name: 'cycle', params: 0, results: 0, locals: 0, code: all }); const x = instantiate(buildModule(funcs, Math.ceil(top / 65536))); this.cycle = x.cycle; this.mem = new Int32Array(x.mem.buffer); for (const r of net.regs) this.set(r.name, r.init);
+  }
+  index(name) { const a = this.at.get(name); if (a === undefined) throw new Error('no signal ' + name); return a >> 2; }
+  get(name) { return this.mem[this.index(name)]; }
+  set(name, v) { this.mem[this.index(name)] = v; }
+  /** Value of one wire after the last cycle's calculation. */
+  wire(n) { return this.mem[this.wires + n] & 1; }
+}

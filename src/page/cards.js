@@ -1,0 +1,24 @@
+// "Why?": the chain of reasons for one dot, as cards from the first cause to the dot itself.
+import { say, pick, esc, $, ago, eventName, num } from './say.js';
+import { fromByte } from '../soz/parse.js';
+import { colour } from './screen.js';
+const LEAF = { image: ['Bu bilgi, bilgisayar açılırken bellekte hazır duruyordu.', 'This was already in memory when the computer started.'], time: ['Zamanlayıcı sayacı ilerledi: bunun nedeni bir tuş değil, geçen zaman.', 'The timer moved on: the reason is not a key but the time that passed.'], chance: ['Program bir rastgele sayı çekti.', 'The program drew a random number.'], const: ['Bu değer programın içinde yazılı.', 'This value is written in the program itself.'] };
+const DOTS = { input: '#ffc23c', note: '#2fd0b4', pixel: '#ff7ab8', time: '#8fc3ff', chance: '#8fc3ff', image: '#b9a8e2', const: '#b9a8e2' };
+export class WhyPanel {
+  constructor(app) { this.app = app; this.a = null; }
+  intro() { this.a = null; this.app.spot = null; $('mark').innerHTML = ''; this.render(); }
+  ask(x, y) {
+    const { app } = this; app.spot = { x, y, tick: app.tick }; app.ring(x, y); $('side').innerHTML = `<h2>${say('Geçmişe bakıyorum…', 'Looking into the past…')}</h2>`; setTimeout(() => { try { this.a = app.world.explain(x, y, app.spot.tick); } catch (e) { console.error(e); this.a = null; $('side').innerHTML = `<h2>${say('Bunu çözemedim', 'I could not work this out')}</h2><p class="quiet">${esc(e.message)}</p>`; return; } this.render(); }, 30);
+  }
+  moved() { for (const b of $('side').querySelectorAll('.card')) b.classList.toggle('on', this.a && +b.dataset.tick === this.app.tick); }
+  line(c) {
+    if (c.kind === 'note') return `<b>${esc(pick(c.text))}</b>`; if (c.kind === 'input') return `<b>${esc(eventName(c.word, fromByte))}</b>`; if (c.kind === 'pixel') return `<b><i class="chip" style="background:${colour(c.colour)}"></i>${say(`Nokta ${c.x}, ${c.y} bu renkte`, `Dot ${c.x}, ${c.y} has this colour`)}</b>`; return `<b>${say(...(LEAF[c.kind] ?? LEAF.const))}</b>`;
+  }
+  render() {
+    if (this.app.mode !== 'ask') return; const { a } = this, side = $('side'); if (!a) { side.innerHTML = `<h2>${say('Hangi nokta?', 'Which dot?')}</h2><p>${say('Ekrandaki 129.600 noktadan birine dokun. Onu yakan komuttan geriye doğru yürüyüp ilk nedene kadar giderim.', 'Touch one of the 129,600 dots. I walk back from the instruction that lit it to the first cause.')}</p><p class="quiet">${say('Yılanın başı, elma, bir harf ya da Dehliz’in bir duvarı iyi başlangıçlardır.', 'The head of the snake, the apple, a letter or a wall in Dehliz are good places to start.')}</p>`; return; }
+    const end = this.app.world.rec.end; const proof = a.proof?.tried ? `<div class="proof"><span class="tag">${a.proof.changed ? say('kanıtlandı', 'proven') : say('sınandı', 'tested')}</span> ${a.proof.changed ? say(`Aynı geçmişi bir de bu girdi olmadan yürüttüm. Nokta bu kez <i class="chip" style="${dot(a.proof.colour)}"></i> bu renkte çıktı. Demek ki neden gerçekten buydu.`, `I ran the same past again without this input. This time the dot came out in <i class="chip" style="${dot(a.proof.colour)}"></i> this colour. So this really was the reason.`) : say('Aynı geçmişi bir de bu girdi olmadan yürüttüm. Nokta yine aynı renkte çıktı: girdi işe karıştı ama rengi o belirlemedi.', 'I ran the same past again without this input. The dot kept its colour: the input took part, but it did not decide the colour.')}</div>` : '';
+    side.innerHTML = `<h2>${say('Çünkü…', 'Because…')}</h2><ol class="cards">${a.cards.map((c, i) => `<li style="--dot:${DOTS[c.kind]}"><button class="card" data-i="${i}" data-tick="${c.tick}">${this.line(c)}<small>${[end - c.tick > 1 ? ago(end - c.tick) : say('şimdi', 'now'), c.program ? `${esc(c.program === 'kernel' ? say('çekirdek', 'kernel') : c.program)}, ${say('satır', 'line')} ${c.place.line} (${esc(c.place.file)}.soz)` : ''].filter(Boolean).join(' · ')}</small></button></li>`).join('')}</ol>${proof}<div class="row"><button class="go" id="down">${say('Bu nokta nasıl yandı?', 'How was this dot lit?')}</button></div><p class="quiet">${say(`${num(a.spent.nodes)} değerin izini sürdüm, ${num(a.ms)} ms sürdü.${a.short ? ' Süre dolduğu için zayıf bağları izlemedim.' : ''} Bir karta dokunursan o ana dönersin.`, `I followed ${num(a.spent.nodes)} values in ${num(a.ms)} ms.${a.short ? ' Time was up, so I left out the weaker links.' : ''} Touch a card to go back to that moment.`)}</p>`;
+    side.scrollTop = 0; $('down').onclick = () => this.app.descendDot(a.x, a.y, a.tick); for (const b of side.querySelectorAll('.card')) b.onclick = () => { const c = a.cards[b.dataset.i]; if (b.classList.contains('on') && c.kind !== 'input' && c.kind !== 'pixel') return this.app.descend(c.tick, -1, null); this.app.showAt(c.tick); this.moved(); };
+  }
+}
+const dot = (c) => `width:16px;height:16px;border-radius:5px;display:inline-block;vertical-align:-2px;border:2px solid #fff8;background:${colour(c)}`;

@@ -1,0 +1,7 @@
+// The evening around the computer: the same hills, stars and kilim that its own desktop has.
+export function land() {
+  let s = 7; const rnd = () => ((s = Math.imul(s, 1103515245) + 12345 | 0) >>> 8 & 0xffff) / 65536; const stars = Array.from({ length: 90 }, () => { const r = 1.5 + rnd() * 2.5; return `<rect x="${(rnd() * 1600).toFixed(0)}" y="${(rnd() ** 1.5 * 520).toFixed(0)}" width="${r.toFixed(1)}" height="${r.toFixed(1)}" fill="#fff" opacity="${(0.25 + rnd() * 0.6).toFixed(2)}"/>`; }).join('');
+  const hill = (base, high, step, fill) => { let d = `M0 900 L0 ${base}`; for (let x = 0; x <= 1600; x += step) d += ` Q${x + step * 0.25} ${(base - high * rnd()).toFixed(0)} ${x + step * 0.5} ${(base - high * 0.45 * rnd()).toFixed(0)} T${x + step} ${(base - high * 0.3 * rnd()).toFixed(0)}`; return `<path d="${d} L1600 900 Z" fill="${fill}"/>`; };
+  const n = 27, w = 1600 / n, kilim = Array.from({ length: n }, (_, i) => { const x = (i + 0.5) * w, y = 868, p = (r, c) => `<path d="M${x - r} ${y} L${x} ${y - r} L${x + r} ${y} L${x} ${y + r}Z" fill="${c}"/>`; return p(28, '#ffc23c') + p(21, i % 2 ? '#0f8a78' : '#2b2a8f') + p(12, '#f6efff') + p(6, '#c4262e'); }).join('');
+  return `${stars}${hill(700, 150, 320, '#4d1a72')}${hill(770, 110, 230, '#33125c')}${hill(822, 60, 180, '#1d0c42')}<rect y="832" width="1600" height="72" fill="#a81f2b"/><rect y="832" width="1600" height="5" fill="#ffc23c"/>${kilim}`;
+}

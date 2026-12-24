@@ -1,0 +1,13 @@
+Avlu'ya hoş geldin.
+
+Bu küçük bilgisayar gerçekten hesaplanıyor.
+Her harf, her renk, her pencere işlemcinin
+tek tek yürüttüğü komutlardan çıkıyor.
+
+Beğendiğin bir noktaya dokun ve sor: Neden?
+Ya da altına bakmak için: Nasıl?
+
+Kaydet düğmesi bu yazıyı diske yazar.
+Yılan'da elma ye, Boya'da kilim çiz,
+Dehliz'de altı nazar boncuğunu bul.
+Atölye'de kendi programını yaz.

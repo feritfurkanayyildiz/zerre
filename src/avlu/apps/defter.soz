@@ -1,0 +1,68 @@
+// Defter: write a text and keep it.
+use app
+use edit
+const W = 300
+const H = 176
+var pixels: [52800]u8
+var name: Text
+var said: []u8 = ""
+
+//? tr: Defter'in düğmeleri ve alt satırı çizildi
+//? en: The buttons and the bottom line of Defter were drawn
+fn bar() {
+  fill(&win, 0, 0, W, 20, TEAL + 3)
+  if button(4, 2, 48, "Kaydet", GREEN) { save() }
+  if button(56, 2, 36, "Yeni", BLUE) {
+    ed_n = 0
+    ed_cur = 0
+    ed_top = 0
+    edit_draw()
+  }
+  text(&win, 100, 4, view(&name), YELLOW + 13)
+  if ed_changed { text(&win, 102 + name.n * LETTER_W, 4, "*", RED + 12) }
+  text(&win, W - 6 - said.len * LETTER_W, 4, said, WHITE)
+  fill(&win, 0, H - 13, W, 13, TEAL + 3)
+  var t = Text{ b: [0; 160], n: 0 }
+  edit_where(&t)
+  text(&win, 6, H - 12, view(&t), GRAY + 12)
+  show(0, 0, W, 20)
+  show(0, H - 13, W, 13)
+}
+fn save() {
+  if write_file(view(&name), ed[0..ed_n]) < 0 { said = "Yer kalmadı" } else {
+    said = "Kaydedildi"
+    ed_changed = false
+  }
+}
+fn main(file: []u8) {
+  open_window("Defter", W, H, pixels)
+  if file.len > 0 { put(&name, file) } else { put(&name, "oku.txt") }
+  edit_place(0, 20, W, H - 33)
+  edit_open(view(&name))
+  edit_draw()
+  bar()
+  var e: Event
+  while true {
+    wait(&e, -1)
+    track(&e)
+    match e.kind {
+      Ev.key => {
+        said = ""
+        if e.key == K_CTRL + 's' as i32 { save() } else { edit_key(e.key) }
+        edit_draw()
+      }
+      Ev.wheel => {
+        edit_wheel(e.key)
+        edit_draw()
+      }
+      Ev.down => {
+        if e.y >= ed_y && e.y < ed_y + ed_h {
+          edit_click(e.x, e.y)
+          edit_draw()
+        }
+      }
+      else => { }
+    }
+    bar()
+  }
+}

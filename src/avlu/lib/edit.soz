@@ -1,0 +1,224 @@
+// A plain text editor that two programs share.
+use app
+const TEXT_MAX = 32768
+var ed: [TEXT_MAX]u8
+var ed_n: i32 = 0
+var ed_cur: i32 = 0
+var ed_top: i32 = 0
+var ed_left: i32 = 0
+var ed_x: i32 = 0
+var ed_y: i32 = 0
+var ed_w: i32 = 0
+var ed_h: i32 = 0
+var ed_changed: bool = false
+var ed_code: bool = false
+const LINE_H = 11
+
+fn edit_place(x: i32, y: i32, w: i32, h: i32) {
+  ed_x = x
+  ed_y = y
+  ed_w = w
+  ed_h = h
+}
+fn edit_open(name: []u8) -> bool {
+  let n = read_file(name, ed)
+  ed_cur = 0
+  ed_top = 0
+  ed_left = 0
+  ed_changed = false
+  ed_n = max(n, 0)
+  return n >= 0
+}
+fn line_start(at: i32) -> i32 {
+  var i = at
+  while i > 0 && ed[i - 1] != '\n' { i -= 1 }
+  return i
+}
+fn line_end(at: i32) -> i32 {
+  var i = at
+  while i < ed_n && ed[i] != '\n' { i += 1 }
+  return i
+}
+fn rows_shown() -> i32 { return ed_h / LINE_H }
+fn insert(c: u8) {
+  if ed_n >= TEXT_MAX { return }
+  var i = ed_n
+  while i > ed_cur {
+    ed[i] = ed[i - 1]
+    i -= 1
+  }
+  ed[ed_cur] = c
+  ed_n += 1
+  ed_cur += 1
+  ed_changed = true
+}
+fn erase() {
+  if ed_cur == 0 { return }
+  for i in ed_cur..ed_n { ed[i - 1] = ed[i] }
+  ed_n -= 1
+  ed_cur -= 1
+  ed_changed = true
+}
+fn go_lines(d: i32) {
+  let col = ed_cur - line_start(ed_cur)
+  var at = line_start(ed_cur)
+  if d < 0 {
+    for k in 0..-d {
+      if at > 0 { at = line_start(at - 1) }
+    }
+  } else {
+    for k in 0..d {
+      let e = line_end(at)
+      if e < ed_n { at = e + 1 }
+    }
+  }
+  ed_cur = min(at + col, line_end(at))
+}
+// Moves the view so that the cursor can be seen.
+fn follow() {
+  let at = line_start(ed_cur)
+  if at < ed_top { ed_top = at }
+  var row = 0
+  for i in ed_top..at {
+    if ed[i] == '\n' { row += 1 }
+  }
+  while row >= rows_shown() {
+    ed_top = line_end(ed_top) + 1
+    row -= 1
+  }
+  let wide = (ed_w - 8) / LETTER_W
+  let col = ed_cur - at
+  if col < ed_left { ed_left = col }
+  if col >= ed_left + wide { ed_left = col - wide + 1 }
+}
+//? tr: Bir tuşa bastın, yazı değişti
+//? en: You pressed a key and the text changed
+fn edit_key(k: i32) {
+  let c = k & 255
+  match c {
+    K_UP => go_lines(-1)
+    K_DOWN => go_lines(1)
+    K_PGUP => go_lines(-rows_shown())
+    K_PGDN => go_lines(rows_shown())
+    K_LEFT => ed_cur = max(ed_cur - 1, 0)
+    K_RIGHT => ed_cur = min(ed_cur + 1, ed_n)
+    K_HOME => ed_cur = line_start(ed_cur)
+    K_END => ed_cur = line_end(ed_cur)
+    K_BACK => erase()
+    K_DEL => {
+      if ed_cur < ed_n {
+        ed_cur += 1
+        erase()
+      }
+    }
+    K_TAB => {
+      insert(' ')
+      insert(' ')
+    }
+    K_ENTER => {
+      let from = line_start(ed_cur)
+      insert('\n')
+      var i = from
+      while ed[i] == ' ' && i < ed_cur - 1 {
+        insert(' ')
+        i += 1
+      }
+    }
+    else => {
+      if c >= 32 && k & K_CTRL == 0 {
+        let col = ed_cur - line_start(ed_cur)
+        //? tr: Bir tuşa bastın, yazıya {col}. sütunda bir harf eklendi
+        //? en: You pressed a key and a letter was added at column {col}
+        insert(c as u8)
+      }
+    }
+  }
+  follow()
+}
+fn edit_click(x: i32, y: i32) {
+  var at = ed_top
+  for k in 0..(y - ed_y) / LINE_H {
+    let e = line_end(at)
+    if e < ed_n { at = e + 1 }
+  }
+  ed_cur = clamp(at + ed_left + (x - ed_x - 4 + 2) / LETTER_W, at, line_end(at))
+}
+fn edit_wheel(d: i32) {
+  if d < 0 {
+    for k in 0..3 {
+      if ed_top > 0 { ed_top = line_start(ed_top - 1) }
+    }
+  } else {
+    for k in 0..3 {
+      let e = line_end(ed_top)
+      if e < ed_n { ed_top = e + 1 }
+    }
+  }
+}
+fn is_name(c: u8) -> bool { return c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c == '_' || c >= '0' && c <= '9' || c >= 192 }
+fn word_colour(w: []u8) -> i32 {
+  if equal(w, "fn") || equal(w, "let") || equal(w, "var") || equal(w, "const") || equal(w, "use") || equal(w, "struct") || equal(w, "enum") { return PINK + 12 }
+  if equal(w, "if") || equal(w, "else") || equal(w, "while") || equal(w, "for") || equal(w, "in") || equal(w, "return") || equal(w, "match") || equal(w, "break") || equal(w, "true") || equal(w, "false") { return ORANGE + 12 }
+  if equal(w, "i32") || equal(w, "u8") || equal(w, "bool") || equal(w, "u32") { return CYAN + 12 }
+  if w[0] >= '0' && w[0] <= '9' { return LIME + 12 }
+  return GRAY + 14
+}
+//? tr: Yazı alanı baştan çizildi
+//? en: The text area was drawn again
+fn edit_draw() {
+  fill(&win, ed_x, ed_y, ed_w, ed_h, INDIGO + 1)
+  let wide = (ed_w - 8) / LETTER_W
+  var at = ed_top
+  for row in 0..rows_shown() {
+    let y = ed_y + row * LINE_H
+    let end = line_end(at)
+    if ed_cur >= at && ed_cur <= end { fill(&win, ed_x, y, ed_w, LINE_H, INDIGO + 2) }
+    if ed_code { code_line(at, end, y, wide) } else {
+      let a = min(at + ed_left, end)
+      //? tr: Yazının {row}. satırı yeniden çizildi
+      //? en: Line {row} of the text was drawn again
+      text(&win, ed_x + 4, y, ed[a..min(end, a + wide)], GRAY + 14)
+    }
+    if ed_cur >= at && ed_cur <= end { fill(&win, ed_x + 3 + (ed_cur - at - ed_left) * LETTER_W, y, 1, LINE_H, YELLOW + 14) }
+    if end >= ed_n {
+      show(ed_x, ed_y, ed_w, ed_h)
+      return
+    }
+    at = end + 1
+  }
+  show(ed_x, ed_y, ed_w, ed_h)
+}
+fn code_line(at: i32, end: i32, y: i32, wide: i32) {
+  var i = at
+  while i < end {
+    var e = i + 1
+    var c = GRAY + 11
+    if ed[i] == '/' && e < end && ed[e] == '/' {
+      e = end
+      c = GREEN + 9
+    } else if ed[i] == '"' {
+      while e < end && ed[e] != '"' { e += 1 }
+      e = min(e + 1, end)
+      c = YELLOW + 12
+    } else if is_name(ed[i]) {
+      while e < end && is_name(ed[e]) { e += 1 }
+      c = word_colour(ed[i..e])
+    }
+    for k in i..e {
+      let col = k - at - ed_left
+      if col >= 0 && col < wide { letter(&win, ed_x + 4 + col * LETTER_W, y, ed[k], c) }
+    }
+    i = e
+  }
+}
+// The line and column of the cursor, for the strip at the bottom.
+fn edit_where(t: *Text) {
+  var row = 1
+  for i in 0..ed_cur {
+    if ed[i] == '\n' { row += 1 }
+  }
+  put(t, "Satır ")
+  put_num(t, row)
+  put(t, " Sütun ")
+  put_num(t, ed_cur - line_start(ed_cur) + 1)
+}

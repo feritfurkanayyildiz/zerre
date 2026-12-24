@@ -1,0 +1,16 @@
+{
+  "name": "zerre",
+  "version": "0.1.0",
+  "description": "Touch a pixel. Fall all the way down to the transistor that lit it.",
+  "type": "module",
+  "private": true,
+  "license": "MIT",
+  "engines": { "node": ">=22" },
+  "scripts": {
+    "test": "node tools/test.mjs",
+    "deep": "node tools/test.mjs deep",
+    "build": "node tools/build.mjs",
+    "chip": "node tools/chip.mjs",
+    "start": "node tools/serve.mjs"
+  }
+}

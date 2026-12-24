@@ -1,0 +1,13 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { Circuit, cross, ramp, current, FET } from '../src/spice/spice.js';
+import { cellByName } from '../src/cells/library.js';
+import { VDD } from '../src/cells/tech.js';
+test('a capacitor charges through a resistor as the formula says', () => { const c = new Circuit(); c.source('in', (t) => (t > 0 ? 1 : 0)); c.resistor('in', 'out', 1000); c.cap('out', 'VSS', 1e-12); const w = c.run(5e-9, ['out'], { tol: 1e-4 }); let worst = 0; w.t.forEach((t, i) => { if (t > 1e-11) worst = Math.max(worst, Math.abs(w.v[0][i] - (1 - Math.exp(-t / 1e-9)))); }); assert.ok(worst < 0.003, String(worst)); });
+test('transistor slopes match small differences', () => { const a = [0, 0, 0, 0], b = [0, 0, 0, 0], e = 1e-6; for (const [g, d, s] of [[1.8, 1.8, 0], [0.4, 0.9, 0], [1, 0.1, 0], [1.2, 0.2, 0.7], [0.1, 1, 0]]) { current(FET.n, 1000, g, d, s, a); [[e, 0, 0], [0, e, 0], [0, 0, e]].forEach((x, k) => { current(FET.n, 1000, g + x[0], d + x[1], s + x[2], b); assert.ok(Math.abs((b[0] - a[0]) / e - a[k + 1]) < 1e-3 * Math.abs(a[k + 1]) + 1e-9, `${g} ${d} ${s} slope ${k}`); }); } });
+test('a full-strength transistor carries about 600 microampere per micrometre', () => { const i = current(FET.n, 1000, VDD, VDD, 0, [0, 0, 0, 0])[0] * 1e6; assert.ok(i > 450 && i < 750, String(i)); });
+test('an inverter switches in the middle and a ring of five oscillates', () => {
+  const inv = cellByName.INV1, c = new Circuit(); c.source('a', ramp(0, VDD, 0, 1e-6)); c.cell(inv, { A: 'a', Y: 'y' }); const w = c.run(1e-6, ['a', 'y']); const at = cross(w, 1, VDD / 2, false) * VDD / 1e-6; assert.ok(at > 0.7 && at < 1.0, String(at));
+  const r = new Circuit(); for (let i = 0; i < 5; i++) r.cell(inv, { A: 'n' + i, Y: 'n' + (i + 1) % 5 }, `u${i}.`); r.cap('n0', 'VSS', 1e-16); const o = r.run(3e-9, ['n0'], { start: { n0: 0, n1: 1.8, n2: 0, n3: 1.8, n4: 0.4 } }); const t1 = cross(o, 0, 0.9, true, 1e-9), t2 = cross(o, 0, 0.9, true, t1 + 1e-12); assert.ok(t2 > t1 && t2 - t1 > 5e-11 && t2 - t1 < 1e-9, `${t1} ${t2}`); console.log(`      one step of the ring: ${((t2 - t1) / 10 * 1e12).toFixed(0)} ps, ${r.steps} time steps`);
+});
+test('a flip-flop keeps its value until the clock rises', () => { const c = new Circuit(); c.source('d', ramp(0, VDD, 1e-9, 5e-11)); c.source('ck', (t) => (t % 2e-9 > 1.5e-9 ? ramp(0, VDD, 1.5e-9, 5e-11)(t % 2e-9) : 0)); c.cell(cellByName.DFF, { D: 'd', CK: 'ck', Q: 'q' }); c.cap('q', 'VSS', 1e-14); const w = c.run(3e-9, ['q'], { start: { a: 1.8, b: 0, c: 1.8, e: 0, q: 0, cb: 1.8, ci: 0 } }); const at = cross(w, 0, 0.9, true); assert.ok(at > 1.5e-9 && at < 2.1e-9, String(at)); console.log(`      clock to output: ${((at - 1.525e-9) * 1e12).toFixed(0)} ps`); });
